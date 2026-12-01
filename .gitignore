@@ -1,2 +1,4 @@
 node_modules/
 .wrangler/
+/public/previews/
+/tests/preview-ideas.test.js

@@ -206,7 +206,7 @@ const loadMonkeytypeDirect = async (username) => {
 const loadStats = async (section) => {
   const leetcode = section.dataset.leetcodeUser || "lagsterino";
   const monkeytype = section.dataset.monkeytypeUser || "laggy";
-  const query = new URLSearchParams({ leetcode, monkeytype });
+  const query = new URLSearchParams({ leetcode, monkeytype, v: "pulse" });
   const response = await fetch(`/api/stats?${query.toString()}`);
   if (!response.ok) {
     throw new Error(`Unable to load stats (${response.status})`);
@@ -222,13 +222,21 @@ const loadStats = async (section) => {
   return payload;
 };
 
-export const setupStats = () => {
+export const setupStats = ({ onTypingActivity } = {}) => {
   const section = document.querySelector("#stats");
   if (!section) {
+    onTypingActivity?.(null);
     return;
   }
 
-  loadStats(section)
-    .then((stats) => renderStats(section, stats))
-    .catch(() => setStatsFallback(section));
+  return loadStats(section)
+    .then((stats) => {
+      renderStats(section, stats);
+      return stats.monkeytype?.testActivity ?? null;
+    })
+    .catch(() => {
+      setStatsFallback(section);
+      return null;
+    })
+    .then((testActivity) => { onTypingActivity?.(testActivity); });
 };

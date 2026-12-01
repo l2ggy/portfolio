@@ -1,3 +1,5 @@
+import { setupActivityPulse } from "../activity-pulse.js?v=20261201-pulse-leetcode";
+
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // The finite board has dead edges, just like the rectangular contribution graph.
@@ -38,12 +40,13 @@ export function createLifeBoard(source) {
     width: Number(rect.getAttribute("width")), height: Number(rect.getAttribute("height")),
     score: Number(rect.getAttribute("data-score")),
     date: rect.getAttribute("data-date"),
+    count: rect.getAttribute("data-count"),
   }));
   if (root.localName !== "svg" || parsed.querySelector("parsererror")
       || !Number.isFinite(width) || width <= 0 || width > 2048
       || !Number.isFinite(height) || height <= 0 || height > 512
       || entries.length < 300 || entries.length > 378
-      || entries.some(({ date, ...rect }) => !/^\d{4}-\d{2}-\d{2}$/.test(date)
+      || entries.some(({ date, count, ...rect }) => !/^\d{4}-\d{2}-\d{2}$/.test(date)
         || !Object.values(rect).every(Number.isFinite)
         || rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0
         || rect.x + rect.width > width || rect.y + rect.height > height
@@ -68,6 +71,9 @@ export function createLifeBoard(source) {
     for (const key of ["x", "y", "width", "height"]) rect.setAttribute(key, entry[key]);
     rect.setAttribute("data-score", entry.score);
     rect.setAttribute("data-date", entry.date);
+    if (/^\d+$/.test(entry.count ?? "") && Number.isSafeInteger(Number(entry.count))) {
+      rect.setAttribute("data-count", entry.count);
+    }
     const index = rows.indexOf(entry.y) * columns.length + columns.indexOf(entry.x);
     if (seed[index] !== null) throw new Error("Duplicate contribution cell");
     indices.push(index);
@@ -91,28 +97,39 @@ export function createLifeBoard(source) {
   return { svg, rects, indices, seed, width: columns.length, height: rows.length };
 }
 
-function setupLife() {
+function setupLife({ refreshContributions, pulse }) {
   const placeholder = document.querySelector("#github-heatmap");
   if (!placeholder) return;
   const wrap = placeholder.parentElement;
-  const label = "GitHub contributions. Activate to bring them to life.";
+  const label = pulse
+    ? "Activity calendar. Tap a day or use the arrow keys for details. Double-tap or press Enter to play Game of Life."
+    : "GitHub contributions. Activate to bring them to life.";
+  wrap.classList.toggle("activity-pulse", pulse);
+  const activity = pulse ? setupActivityPulse(wrap) : null;
   let board;
   let generation = 0;
   let cells;
   let timer;
   let loading;
   let snapshotDay;
-  const snapshotKey = "portfolio-contributions";
+  let pointerType;
+  const snapshotKey = "portfolio-contributions-v3";
   const today = () => new Date().toISOString().slice(0, 10);
   wrap.tabIndex = 0;
   wrap.setAttribute("role", "button");
-  wrap.setAttribute("aria-label", label);
-  wrap.setAttribute("aria-pressed", "false");
+
+  function updateControls() {
+    const playing = generation > 0;
+    wrap.setAttribute("aria-label", playing ? "Contributions playing Game of Life. Activate to restore." : label);
+    wrap.setAttribute("aria-pressed", String(playing));
+  }
+  updateControls();
 
   function showSnapshot(source) {
     const next = createLifeBoard(source);
     (board?.svg || placeholder).replaceWith(next.svg);
     board = next;
+    activity?.setBoard(next);
   }
   try {
     const saved = localStorage.getItem(snapshotKey);
@@ -123,13 +140,13 @@ function setupLife() {
   if (!board) showSnapshot(placeholder.outerHTML);
 
   function reset() {
+    activity?.dismiss();
     loading?.abort();
     loading = null;
     clearTimeout(timer);
     generation = 0;
     board.svg.classList.remove("is-living");
-    wrap.setAttribute("aria-label", label);
-    wrap.setAttribute("aria-pressed", "false");
+    updateControls();
     if (snapshotDay !== today()) prepare();
   }
   function step() {
@@ -137,13 +154,11 @@ function setupLife() {
     generation++;
     board.svg.classList.add("is-living");
     board.rects.forEach((rect, i) => rect.classList.toggle("is-alive", cells[board.indices[i]]));
-    wrap.setAttribute("aria-label", "Contributions playing Game of Life. Activate to restore.");
-    wrap.setAttribute("aria-pressed", "true");
     timer = setTimeout(generation >= 36 || reducedMotion() ? reset : step,
       generation >= 36 || reducedMotion() ? 1500 : 160);
   }
   async function prepare() {
-    if (loading || generation || document.hidden) return;
+    if (!refreshContributions || loading || generation || document.hidden) return;
     if (snapshotDay !== today()) {
       const controller = new AbortController();
       const requestedDay = today();
@@ -173,17 +188,29 @@ function setupLife() {
     // Play the displayed snapshot, including while its replacement is loading.
     loading?.abort();
     loading = null;
-    cells = board.seed;
+    activity?.dismiss();
+    cells = activity?.seed() ?? board.seed;
     step();
+    updateControls();
   }
   prepare();
-  wrap.addEventListener("click", activate);
+  wrap.addEventListener("pointerdown", (event) => { pointerType = event.pointerType; });
+  wrap.addEventListener("click", (event) => {
+    if (activity) {
+      event.stopPropagation();
+      const touch = event.pointerType === "touch" || (!event.pointerType && event.detail > 0 && pointerType === "touch");
+      pointerType = null;
+      if (touch && !activity.tap(event)) return;
+    }
+    activate();
+  });
   wrap.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activate(); }
     if (event.key === "Escape") reset();
   });
   document.addEventListener("visibilitychange", () => document.hidden ? reset() : prepare());
   matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", reset);
+  return activity;
 }
 
 function setupTyping() {
@@ -324,7 +351,8 @@ function setupTyping() {
   }
 }
 
-export function setupStatsEggs() {
-  setupLife();
+export function setupStatsEggs({ refreshContributions = true, pulse = false } = {}) {
+  const activity = setupLife({ refreshContributions, pulse });
   setupTyping();
+  return activity;
 }

@@ -1,21 +1,8 @@
 import { monkeytypeProfileEndpoints, parseMonkeytypeProfile } from "./shared/monkeytype.js";
+import { readActivity, refreshActivity } from "./activity.js";
+import { renderGithubContributionSvg } from "./github-contributions.js";
+import { readLeetCode, refreshLeetCode } from "./leetcode.js";
 
-const LEETCODE_QUERY = `
-  query userProfile($username: String!) {
-    matchedUser(username: $username) {
-      submitStatsGlobal {
-        acSubmissionNum {
-          difficulty
-          count
-        }
-      }
-    }
-    userContestRanking(username: $username) {
-      rating
-      topPercentage
-    }
-  }
-`;
 const STATS_CACHE_CONTROL = "public, max-age=900";
 const UPSTREAM_TIMEOUT_MS = 8_000;
 const noStore = { "cache-control": "no-store" };
@@ -116,69 +103,6 @@ const getVisitStats = async (env) => {
   );
 };
 
-export const parseLeetCodeProfile = (payload) => {
-  if (payload?.errors?.length) {
-    throw new Error("LeetCode GraphQL errors");
-  }
-
-  const counts = payload?.data?.matchedUser?.submitStatsGlobal?.acSubmissionNum;
-  if (
-    !Array.isArray(counts) ||
-    counts.some(
-      (entry) =>
-        typeof entry?.difficulty !== "string" || !Number.isFinite(entry?.count),
-    )
-  ) {
-    throw new Error("LeetCode invalid profile");
-  }
-
-  const contest = payload.data.userContestRanking ?? null;
-  if (
-    contest !== null &&
-    (typeof contest !== "object" ||
-      Array.isArray(contest) ||
-      (contest.rating != null && !Number.isFinite(contest.rating)) ||
-      (contest.topPercentage != null && !Number.isFinite(contest.topPercentage)))
-  ) {
-    throw new Error("LeetCode invalid contest stats");
-  }
-
-  const byDifficulty = Object.fromEntries(
-    counts.map(({ difficulty, count }) => [difficulty, count]),
-  );
-  return {
-    solved: {
-      all: byDifficulty.All ?? 0,
-      easy: byDifficulty.Easy ?? 0,
-      medium: byDifficulty.Medium ?? 0,
-      hard: byDifficulty.Hard ?? 0,
-    },
-    contest: {
-      rating: contest?.rating ?? null,
-      topPercentage: contest?.topPercentage ?? null,
-    },
-  };
-};
-
-const getLeetCodeStats = async (username) => {
-  const response = await fetch("https://leetcode.com/graphql", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    body: JSON.stringify({
-      query: LEETCODE_QUERY,
-      variables: { username },
-    }),
-  });
-
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error("LeetCode request failed");
-  }
-
-  return parseLeetCodeProfile(await response.json());
-};
-
 const getMonkeytypeStats = async (username) => {
   for (const endpoint of monkeytypeProfileEndpoints(username)) {
     const response = await fetch(endpoint, {
@@ -193,19 +117,18 @@ const getMonkeytypeStats = async (username) => {
   throw new Error("Monkeytype request failed");
 };
 
-const getStats = async (requestUrl) => {
+const getStats = async (requestUrl, env) => {
   const leetcode = requestUrl.searchParams.get("leetcode") || "lagsterino";
   const monkeytype = requestUrl.searchParams.get("monkeytype") || "laggy";
   const [leetcodeResult, monkeytypeResult] = await Promise.allSettled([
-    getLeetCodeStats(leetcode),
+    readLeetCode(env, leetcode),
     getMonkeytypeStats(monkeytype),
   ]);
-  const leetcodeStats = leetcodeResult.status === "fulfilled" ? leetcodeResult.value : null;
+  const leetcodeStats = leetcodeResult.status === "fulfilled" ? leetcodeResult.value?.stats ?? null : null;
   const monkeytypeStats = monkeytypeResult.status === "fulfilled" ? monkeytypeResult.value : null;
 
   return {
-    complete:
-      leetcodeResult.status === "fulfilled" && monkeytypeResult.status === "fulfilled",
+    complete: Boolean(leetcodeStats && monkeytypeStats),
     payload: {
       fetchedAt: new Date().toISOString(),
       leetcodeUser: leetcode,
@@ -242,33 +165,49 @@ const getCachedResponse = async (request, ctx, load) => {
   return response;
 };
 
-const getStatsResponse = (request, requestUrl, ctx) => getCachedResponse(request, ctx, async () => {
-  const { complete, payload } = await getStats(requestUrl);
+const getStatsResponse = (request, requestUrl, env, ctx) => getCachedResponse(request, ctx, async () => {
+  const { complete, payload } = await getStats(requestUrl, env);
   return jsonResponse(payload, {
     headers: complete ? { "cache-control": STATS_CACHE_CONTROL } : noStore,
   });
 });
 
-const getContributionsResponse = (request, ctx) => getCachedResponse(request, ctx, async () => {
-  try {
-    const upstream = await fetch("https://ghchart.rshah.org/1E3765/l2ggy", {
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
-    if (!upstream.ok || !upstream.headers.get("content-type")?.includes("image/svg+xml")) {
-      await upstream.body?.cancel();
-      throw new Error("Contribution graph unavailable");
-    }
-    // The client extracts cell data; never serve third-party SVG as executable same-origin content.
-    return new Response(await upstream.text(), {
-      headers: {
-        "content-type": "text/plain; charset=utf-8",
-        "x-content-type-options": "nosniff",
-        "cache-control": "public, max-age=300",
-      },
-    });
-  } catch {
-    return jsonResponse({ error: "Contribution graph unavailable" }, { status: 502 });
+const fetchContributionSource = async (url, mime, headers) => {
+  const upstream = await fetch(url, {
+    headers,
+    redirect: "manual",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  });
+  if (!upstream.ok || !upstream.headers.get("content-type")?.includes(mime)) {
+    await upstream.body?.cancel();
+    throw new Error("Contribution graph unavailable");
   }
+  return upstream.text();
+};
+
+const getContributionsResponse = (request, ctx) => getCachedResponse(request, ctx, async () => {
+  let source;
+  try {
+    const calendar = await fetchContributionSource("https://github.com/users/l2ggy/contributions", "text/html", {
+      accept: "text/html",
+      "accept-language": "en-US",
+    });
+    source = renderGithubContributionSvg(calendar);
+  } catch {
+    try {
+      source = await fetchContributionSource("https://ghchart.rshah.org/1E3765/l2ggy", "image/svg+xml");
+    } catch {
+      return jsonResponse({ error: "Contribution graph unavailable" }, { status: 502 });
+    }
+  }
+  // The client extracts cell data; keep the cached source inert.
+  return new Response(source, {
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      "cache-control": "public, max-age=300",
+    },
+  });
 });
 
 const methodNotAllowed = (allow) =>
@@ -299,7 +238,29 @@ export default {
       if (request.method !== "GET") {
         return methodNotAllowed("GET");
       }
-      return getStatsResponse(request, requestUrl, ctx);
+      return getStatsResponse(request, requestUrl, env, ctx);
+    }
+
+    if (requestUrl.pathname === "/api/activity") {
+      if (request.method !== "GET") {
+        return methodNotAllowed("GET");
+      }
+      const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(requestUrl.hostname);
+      const load = async () => {
+        try {
+          const [activity, leetcode] = await Promise.all([
+            readActivity(env),
+            readLeetCode(env).catch(() => null),
+          ]);
+          if (leetcode?.calendar) activity.sources.leetcode = leetcode.calendar;
+          return jsonResponse(activity, {
+            headers: loopback ? noStore : { "cache-control": "public, max-age=300" },
+          });
+        } catch {
+          return jsonResponse({ error: "Activity unavailable" }, { status: 503 });
+        }
+      };
+      return loopback ? load() : getCachedResponse(request, ctx, load);
     }
 
     if (requestUrl.pathname === "/api/contributions") {
@@ -308,7 +269,7 @@ export default {
       }
       // Both views share this snapshot; a daily key prevents yesterday's cache crossing midnight.
       const day = new Date().toISOString().slice(0, 10);
-      return getContributionsResponse(new Request(`${requestUrl.origin}/api/contributions?snapshot=2&day=${day}`), ctx);
+      return getContributionsResponse(new Request(`${requestUrl.origin}/api/contributions?snapshot=3&day=${day}`), ctx);
     }
 
     if (requestUrl.pathname === "/api" || requestUrl.pathname.startsWith("/api/")) {
@@ -316,5 +277,14 @@ export default {
     }
 
     return env.ASSETS.fetch(request);
+  },
+
+  async scheduled(_controller, env) {
+    const [activity, leetcode] = await Promise.allSettled([refreshActivity(env), refreshLeetCode(env)]);
+    if (activity.status === "rejected") console.warn("Activity refresh failed:", activity.reason);
+    if (leetcode.status === "rejected") console.warn("LeetCode activity refresh failed:", leetcode.reason);
+    for (const [source, result] of Object.entries(activity.value ?? {})) {
+      if (result.status === "failed") console.warn(`${source} activity refresh failed: ${result.error}`);
+    }
   },
 };

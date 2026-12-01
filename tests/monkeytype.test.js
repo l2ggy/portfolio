@@ -50,6 +50,31 @@ test("parseMonkeytypeProfile tolerates optional personal-best and leaderboard da
   );
 });
 
+test("parseMonkeytypeProfile preserves public UTC activity, including missing and zero days", () => {
+  const testActivity = { testsByDays: [null, 0, 7], lastDay: Date.UTC(2026, 11, 1) };
+  const profile = parseMonkeytypeProfile({
+    data: { typingStats: { completedTests: 7, timeTyping: 300 }, testActivity },
+  });
+
+  assert.deepEqual(profile.testActivity, testActivity);
+});
+
+test("parseMonkeytypeProfile omits malformed activity without dropping valid stats", () => {
+  const lastDay = Date.UTC(2026, 11, 1);
+  const typingStats = { completedTests: 7, timeTyping: 300 };
+  for (const testActivity of [
+    { testsByDays: [-1], lastDay },
+    { testsByDays: ["2"], lastDay },
+    { testsByDays: [], lastDay },
+    { testsByDays: Array(373).fill(0), lastDay },
+    { testsByDays: [1], lastDay: lastDay + 1 },
+  ]) {
+    const profile = parseMonkeytypeProfile({ data: { typingStats, testActivity } });
+    assert.equal(profile.completedTests, 7);
+    assert.equal(profile.testActivity, undefined);
+  }
+});
+
 test("parseMonkeytypeProfile rejects an invalid payload", () => {
   assert.throws(() => parseMonkeytypeProfile({ message: "error" }), /invalid profile/);
   assert.throws(

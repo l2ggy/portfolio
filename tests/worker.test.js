@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import worker, {
-  isAllowedVisitOrigin,
-  parseLeetCodeProfile,
-} from "../src/worker.js";
+import { parseLeetCodeProfile } from "../src/leetcode.js";
+import worker, { isAllowedVisitOrigin } from "../src/worker.js";
 
 const LEETCODE_PROFILE = {
   data: {
@@ -29,6 +27,24 @@ const MONKEYTYPE_PROFILE = {
   },
 };
 
+const LEETCODE_SNAPSHOT = {
+  stats: {
+    solved: { all: 100, easy: 50, medium: 40, hard: 10 },
+    contest: { rating: 1_750.5, topPercentage: 12.3 },
+  },
+  calendar: {
+    from: "2025-11-25", through: "2026-12-01", days: { "2026-12-01": 2 },
+    updatedAt: "2026-12-01T09:00:00.000Z",
+  },
+};
+
+const storedLeetCode = {
+  bind(profile) {
+    assert.equal(profile, "lagsterino");
+    return { first: async () => ({ snapshot_json: JSON.stringify(LEETCODE_SNAPSHOT) }) };
+  },
+};
+
 const setGlobal = (name, value) => {
   const original = Object.getOwnPropertyDescriptor(globalThis, name);
   Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
@@ -40,6 +56,27 @@ const setGlobal = (name, value) => {
     }
   };
 };
+
+test("the activity route reads stored totals with no upstream or loopback caching", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => assert.fail("no upstream fetch on a page view"));
+  const env = {
+    CODEFORCES_HANDLE: "solver",
+    DB: { prepare: (sql) => sql.includes("FROM leetcode_snapshot") ? storedLeetCode : ({ all: async () => ({ results: [{
+      source: "codeforces", profile: "solver", first_day: "2026-12-01", last_day: "2026-12-01",
+      counts_json: '{"2026-12-01":7}', updated_at: "2026-12-01T15:00:00.000Z",
+    }] }) }) },
+  };
+
+  const local = await worker.fetch(new Request("http://127.0.0.1:8789/api/activity"), env);
+  assert.equal(local.headers.get("cache-control"), "no-store");
+  const { sources } = await local.json();
+  assert.equal(sources.codeforces.days["2026-12-01"], 7);
+  assert.deepEqual(sources.leetcode, LEETCODE_SNAPSHOT.calendar);
+
+  const publicResponse = await worker.fetch(new Request("https://portfolio.example/api/activity"), env);
+  assert.equal(publicResponse.headers.get("cache-control"), "public, max-age=300");
+  assert.equal((await publicResponse.json()).sources.codeforces.days["2026-12-01"], 7);
+});
 
 test("isAllowedVisitOrigin accepts absent or matching origins only", () => {
   assert.equal(isAllowedVisitOrigin(new Request("https://portfolio.example/api/visit")), true);
@@ -229,10 +266,9 @@ test("GET /api/stats caches only a fully successful response", async () => {
   const background = [];
   const restoreFetch = setGlobal("fetch", async (url, init) => {
     fetchCalls.push({ url: String(url), init });
+    assert.match(String(url), /monkeytype\.com/);
     assert.ok(init.signal instanceof AbortSignal);
-    return Response.json(
-      String(url).includes("leetcode.com") ? LEETCODE_PROFILE : MONKEYTYPE_PROFILE,
-    );
+    return Response.json(MONKEYTYPE_PROFILE);
   });
   const restoreCaches = setGlobal("caches", {
     default: {
@@ -251,7 +287,8 @@ test("GET /api/stats caches only a fully successful response", async () => {
       "https://portfolio.example/api/stats?leetcode=lagsterino&monkeytype=laggy",
     );
     const ctx = { waitUntil: (promise) => background.push(promise) };
-    const first = await worker.fetch(request, {}, ctx);
+    const env = { DB: { prepare: () => storedLeetCode } };
+    const first = await worker.fetch(request, env, ctx);
     await Promise.all(background);
     const firstPayload = await first.json();
 
@@ -259,12 +296,12 @@ test("GET /api/stats caches only a fully successful response", async () => {
     assert.equal(first.headers.get("cache-control"), "public, max-age=900");
     assert.equal(firstPayload.leetcode.solved.all, 100);
     assert.equal(firstPayload.monkeytype.pb60, 118.25);
-    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls.length, 1);
     assert.equal(puts, 1);
 
-    const second = await worker.fetch(request, {}, ctx);
+    const second = await worker.fetch(request, env, ctx);
     assert.deepEqual(await second.json(), firstPayload);
-    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls.length, 1);
     assert.equal(puts, 1);
   } finally {
     restoreCaches();
@@ -272,13 +309,12 @@ test("GET /api/stats caches only a fully successful response", async () => {
   }
 });
 
-test("GET /api/stats does not cache a partial response", async () => {
+test("GET /api/stats does not cache a partial response or request another LeetCode profile", async () => {
   let puts = 0;
-  const restoreFetch = setGlobal("fetch", async (url) =>
-    String(url).includes("leetcode.com")
-      ? new Response("unavailable", { status: 503 })
-      : Response.json(MONKEYTYPE_PROFILE),
-  );
+  const restoreFetch = setGlobal("fetch", async (url) => {
+    assert.match(String(url), /monkeytype\.com/);
+    return Response.json(MONKEYTYPE_PROFILE);
+  });
   const restoreCaches = setGlobal("caches", {
     default: {
       async match() {},
@@ -290,8 +326,8 @@ test("GET /api/stats does not cache a partial response", async () => {
 
   try {
     const response = await worker.fetch(
-      new Request("https://portfolio.example/api/stats"),
-      {},
+      new Request("https://portfolio.example/api/stats?leetcode=different-user"),
+      { DB: { prepare: () => assert.fail("Only the portfolio profile is stored") } },
     );
     const payload = await response.json();
 
@@ -309,15 +345,29 @@ test("GET /api/stats does not cache a partial response", async () => {
 test("contributions share a short cache, refresh across midnight, and retry failures", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 8, 9, 23, 59) });
   let calls = 0;
+  let legacyCalls = 0;
   const cache = new Map([["https://portfolio.example/api/contributions", new Response("old independent board")]]);
   let fail = false;
+  let exactUnavailable = false;
   t.after(setGlobal("fetch", async (url, init) => {
-    calls++;
-    assert.equal(url, "https://ghchart.rshah.org/1E3765/l2ggy");
     assert.ok(init.signal instanceof AbortSignal);
-    return fail
-      ? new Response("unavailable", { status: 503 })
-      : new Response(`<svg xmlns="http://www.w3.org/2000/svg" data-day="${calls}"/>`, { headers: { "content-type": "image/svg+xml" } });
+    if (url === "https://github.com/users/l2ggy/contributions") {
+      calls++;
+      if (fail || exactUnavailable) return new Response("unavailable", { status: 503 });
+      const calendar = Array.from({ length: 367 }, (_, i) => {
+        const date = new Date(Date.UTC(2025, 8, 7 + i)).toISOString().slice(0, 10);
+        const col = Math.floor(i / 7);
+        const id = `contribution-day-component-${i % 7}-${col}`;
+        const count = calls;
+        return `<td data-ix="${col}" data-date="${date}" id="${id}" data-level="1" class="ContributionCalendar-day"></td>` +
+          `<tool-tip for="${id}">${count} contribution${count === 1 ? "" : "s"} on September 7th.</tool-tip>`;
+      }).join("");
+      return new Response(calendar, { headers: { "content-type": "text/html" } });
+    }
+    legacyCalls++;
+    assert.equal(url, "https://ghchart.rshah.org/1E3765/l2ggy");
+    return fail ? new Response("unavailable", { status: 503 }) :
+      new Response('<svg xmlns="http://www.w3.org/2000/svg" data-legacy="yes"/>', { headers: { "content-type": "image/svg+xml" } });
   }));
   t.after(setGlobal("caches", { default: {
     match: async (key) => cache.get(key.url)?.clone(),
@@ -329,15 +379,16 @@ test("contributions share a short cache, refresh across midnight, and retry fail
   assert.equal(first.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(first.headers.get("x-content-type-options"), "nosniff");
   assert.equal(first.headers.get("cache-control"), "public, max-age=300");
-  assert.match(await first.text(), /data-day="1"/);
+  assert.match(await first.text(), /data-count="1"/);
   const second = await worker.fetch(request, {});
-  assert.match(await second.text(), /data-day="1"/);
+  assert.match(await second.text(), /data-count="1"/);
   assert.equal(calls, 1, "a warm cache avoids the upstream round trip");
+  assert.equal(legacyCalls, 0, "an exact calendar uses one upstream request");
   t.mock.timers.setTime(Date.UTC(2026, 8, 10));
   const nextDay = await worker.fetch(request, {});
-  assert.match(await nextDay.text(), /data-day="2"/);
+  assert.match(await nextDay.text(), /data-count="2"/);
   assert.equal(calls, 2);
-  assert.ok(cache.has("https://portfolio.example/api/contributions?snapshot=2&day=2026-09-09"));
+  assert.ok(cache.has("https://portfolio.example/api/contributions?snapshot=3&day=2026-09-09"));
   cache.clear();
   fail = true;
   const failure = await worker.fetch(request, {});
@@ -345,7 +396,11 @@ test("contributions share a short cache, refresh across midnight, and retry fail
   assert.equal(failure.headers.get("cache-control"), "no-store");
   assert.equal(cache.size, 0, "failed responses must not be cached");
   fail = false;
-  assert.equal((await worker.fetch(request, {})).status, 200);
+  exactUnavailable = true;
+  const legacy = await worker.fetch(request, {});
+  assert.equal(legacy.status, 200);
+  assert.match(await legacy.text(), /data-legacy="yes"/);
+  assert.equal(legacyCalls, 2);
   assert.equal(calls, 4);
   const post = await worker.fetch(new Request(request, { method: "POST" }), {});
   assert.equal(post.status, 405);

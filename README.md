@@ -21,12 +21,13 @@ At runtime, the Worker serves static files through the `ASSETS` binding and expo
 
 ### Backend (`src/worker.js`)
 
-The Worker provides four API routes:
+The Worker provides these API routes:
 
 - `POST /api/visit` — records a page visit (path + geo/IP metadata from Cloudflare request context).
 - `GET /api/visit-stats` — returns total visits, unique visitors, and aggregated map points.
-- `GET /api/stats` — fetches LeetCode + Monkeytype stats and returns a unified payload.
-- `GET /api/contributions` — reads the current GitHub contribution graph for the Game of Life; caches successful results for 24 hours.
+- `GET /api/stats` — returns the saved LeetCode stats and fetches Monkeytype stats, including public typing activity when available.
+- `GET /api/contributions` — reads daily counts and activity levels from the public GitHub contribution calendar and caches the graph for five minutes.
+- `GET /api/activity` — returns saved daily totals for LeetCode and configured Codeforces and Chess.com profiles.
 
 All non-API requests are forwarded to static assets via `env.ASSETS.fetch(request)`.
 
@@ -45,6 +46,8 @@ All non-API requests are forwarded to static assets via `env.ASSETS.fetch(reques
 - Static assets binding (`[assets]`)
 - Build hook (`scripts/sync-shared-monkeytype.mjs`)
 - D1 binding (`DB`)
+- Public Codeforces and Chess.com handles
+- Daily activity refresh at 09:00 UTC
 
 ## Local development
 
@@ -68,15 +71,26 @@ If this repository is used without a full npm setup, run Wrangler directly as co
 
 The normal page includes five small interactions:
 
-- Click the contribution graph to start Game of Life; click again or press Escape to restore it.
+- Click Pulse to start Game of Life, then click again or press Escape to restore it. On touch, tap a date to inspect it or double-tap to start or stop the game.
 - Click the WPM chip to race the displayed personal best; Escape or clicking outside closes it.
 - Double-click the globe or focus it and press M to cycle Earth, wireframe, points, and orbits. Arrow keys rotate; Escape restores Earth.
 - Hover or focus the wordmark for a brief lag animation.
 - Hover, focus, or hold the maple leaf for five uninterrupted seconds to release it. A normal click still opens the webring.
 
-All effects respect reduced motion and stop when the page is hidden. Life loads current contribution cells only when activated; unavailable data leaves the original graph intact. No preview controls or fixed data snapshots are shipped.
+All effects respect reduced motion and stop when the page is hidden. Pulse paints a bundled GitHub snapshot immediately, refreshes GitHub levels in the background, and adds public typing counts through the existing stats request. Hover over a day or use the arrow keys to see its activity.
 
 Run `npm run preview` with Node.js 22+ to test the combined site at [localhost:8787](http://localhost:8787/). This uses a separate local database and never modifies production data.
+
+### Activity preview
+
+Start the loopback preview, then invoke a refresh:
+
+```bash
+npm run preview:activity
+curl --fail http://127.0.0.1:8789/__scheduled
+```
+
+The preview uses a separate local D1 database. One LeetCode request per UTC day refreshes both the profile stats and the submission calendar. If LeetCode fails, the Worker serves the last successful snapshot and waits until the next day to try again.
 
 ## Database migration and deploy
 
@@ -101,7 +115,7 @@ Run these commands from the repository root. Apply the D1 migration before deplo
 
    The database ID must match `wrangler.toml` before continuing.
 
-3. List the unapplied production migrations. For the existing portfolio database, this should show only `0002_aggregate_visits.sql`:
+3. List the unapplied production migrations. The expected pending files are `0004_leetcode_snapshot.sql` and, if still pending, `0003_activity_snapshots.sql` and `0002_aggregate_visits.sql`:
 
    ```bash
    npx wrangler d1 migrations list portfolio-visits --remote
@@ -109,7 +123,7 @@ Run these commands from the repository root. Apply the D1 migration before deplo
 
    Stop if `0001_visits.sql` or any unexpected migration appears.
 
-4. Apply the pending migration. Confirm the prompt only after checking that the target is the remote `portfolio-visits` database and the list contains exactly `0002_aggregate_visits.sql`:
+4. Apply the pending migrations. Confirm the prompt after checking the target database and the expected pending files:
 
    ```bash
    npx wrangler d1 migrations apply portfolio-visits --remote
@@ -140,10 +154,10 @@ Run these commands from the repository root. Apply the D1 migration before deplo
 
    The migration list should say `No migrations to apply`, and all three verification values should be `1`.
 
-6. Deploy only after the checks above succeed:
+6. Before the first Pulse release, seed the production activity tables with verified provider snapshots so existing LeetCode stats are available from the first page load. Push `master` after the checks succeed. Cloudflare publishes the commit from the connected repository.
 
    ```bash
-   npm run deploy
+   git push origin master
    ```
 
 ## Notes

@@ -3,6 +3,29 @@ export const monkeytypeProfileEndpoints = (username) => {
   return [`${profile}?isUid=false`, profile];
 };
 
+const DAY_MS = 86_400_000;
+
+const parseTestActivity = (activity) => {
+  const { testsByDays, lastDay } = activity ?? {};
+  if (
+    !Array.isArray(testsByDays) ||
+    testsByDays.length === 0 ||
+    testsByDays.length > 372 ||
+    !Number.isSafeInteger(lastDay) ||
+    lastDay < (testsByDays.length - 1) * DAY_MS ||
+    lastDay % DAY_MS !== 0
+  ) {
+    return null;
+  }
+
+  // Public profiles represent empty calendar slots with null.
+  const counts = [...testsByDays];
+  if (!counts.every((count) => count === null || (Number.isSafeInteger(count) && count >= 0))) {
+    return null;
+  }
+  return { testsByDays: counts, lastDay };
+};
+
 export const parseMonkeytypeProfile = (payload) => {
   const data = payload?.data;
   if (!data || typeof data !== "object") {
@@ -35,6 +58,7 @@ export const parseMonkeytypeProfile = (payload) => {
     throw new Error("Monkeytype invalid leaderboard");
   }
 
+  const testActivity = parseTestActivity(data.testActivity);
   return {
     completedTests,
     timeTypingSeconds: typingStats.timeTyping,
@@ -46,5 +70,6 @@ export const parseMonkeytypeProfile = (payload) => {
       rank: leaderboard?.rank ?? null,
       count: leaderboard?.count ?? null,
     },
+    ...(testActivity && { testActivity }),
   };
 };

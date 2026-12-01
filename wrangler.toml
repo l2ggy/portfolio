@@ -6,9 +6,15 @@ compatibility_date = "2026-04-11"
 directory = "./public"
 binding = "ASSETS"
 
+[vars]
+CODEFORCES_HANDLE = "lagsterino"
+CHESSCOM_USERNAME = "lagsterino"
 
 [build]
 command = "node scripts/sync-shared-monkeytype.mjs"
+
+[triggers]
+crons = ["0 9 * * *"]
 
 [[d1_databases]]
 binding = "DB"
