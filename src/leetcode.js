@@ -9,14 +9,20 @@ export const parseLeetCodeProfile = (payload) => {
   }
 
   const counts = payload?.data?.matchedUser?.submitStatsGlobal?.acSubmissionNum;
-  if (
-    !Array.isArray(counts) ||
-    counts.some(
-      (entry) =>
-        typeof entry?.difficulty !== "string" || !Number.isFinite(entry?.count),
-    )
-  ) {
-    throw new Error("LeetCode invalid profile");
+  if (!Array.isArray(counts)) throw new Error("LeetCode invalid profile");
+
+  const byDifficulty = new Map();
+  for (const entry of counts) {
+    if (typeof entry?.difficulty !== "string" || byDifficulty.has(entry.difficulty)
+        || !Number.isSafeInteger(entry.count) || entry.count < 0) {
+      throw new Error("LeetCode invalid profile");
+    }
+    byDifficulty.set(entry.difficulty, entry.count);
+  }
+  const solved = {};
+  for (const difficulty of ["All", "Easy", "Medium", "Hard"]) {
+    if (!byDifficulty.has(difficulty)) throw new Error("LeetCode invalid profile");
+    solved[difficulty.toLowerCase()] = byDifficulty.get(difficulty);
   }
 
   const contest = payload.data.userContestRanking ?? null;
@@ -30,16 +36,8 @@ export const parseLeetCodeProfile = (payload) => {
     throw new Error("LeetCode invalid contest stats");
   }
 
-  const byDifficulty = Object.fromEntries(
-    counts.map(({ difficulty, count }) => [difficulty, count]),
-  );
   return {
-    solved: {
-      all: byDifficulty.All ?? 0,
-      easy: byDifficulty.Easy ?? 0,
-      medium: byDifficulty.Medium ?? 0,
-      hard: byDifficulty.Hard ?? 0,
-    },
+    solved,
     contest: {
       rating: contest?.rating ?? null,
       topPercentage: contest?.topPercentage ?? null,

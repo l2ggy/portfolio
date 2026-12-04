@@ -121,18 +121,7 @@ const renderPercentile = (section, selector, percentile) => {
   `;
 };
 
-const setStatsFallback = (section) => {
-  [
-    SELECTORS.leetcodeSolved,
-    SELECTORS.leetcodeContest,
-    SELECTORS.monkeytypeSummary,
-    SELECTORS.monkeytypePb,
-  ].forEach((selector) => setText(section, selector, UNAVAILABLE_TEXT));
-  renderPercentile(section, SELECTORS.leetcodePercentile, null);
-  renderPercentile(section, SELECTORS.monkeytypePercentile, null);
-};
-
-const renderStats = (section, { leetcode, monkeytype }) => {
+const renderLeetCode = (section, leetcode) => {
   const solved = leetcode?.solved;
   const contest = leetcode?.contest;
 
@@ -154,7 +143,9 @@ const renderStats = (section, { leetcode, monkeytype }) => {
     );
   }
   renderPercentile(section, SELECTORS.leetcodePercentile, contest?.topPercentage);
+};
 
+const renderMonkeytype = (section, monkeytype) => {
   const hasMonkeytypeStats = [
     monkeytype?.completedTests,
     monkeytype?.timeTypingSeconds,
@@ -194,18 +185,18 @@ const loadMonkeytypeDirect = async (username) => {
   const { monkeytypeProfileEndpoints, parseMonkeytypeProfile } = await import(
     "./shared/monkeytype.js"
   );
+  const signal = AbortSignal.timeout(8_000);
   for (const endpoint of monkeytypeProfileEndpoints(username)) {
-    const response = await fetch(endpoint, { headers: { accept: "application/json" } });
+    const response = await fetch(endpoint, { headers: { accept: "application/json" }, signal });
     if (response.ok) {
       return parseMonkeytypeProfile(await response.json());
     }
+    await response.body?.cancel();
   }
   return null;
 };
 
-const loadStats = async (section) => {
-  const leetcode = section.dataset.leetcodeUser || "lagsterino";
-  const monkeytype = section.dataset.monkeytypeUser || "laggy";
+const loadStats = async (leetcode, monkeytype) => {
   const query = new URLSearchParams({ leetcode, monkeytype, v: "pulse" });
   const response = await fetch(`/api/stats?${query.toString()}`);
   if (!response.ok) {
@@ -216,27 +207,24 @@ const loadStats = async (section) => {
   if (!payload || typeof payload !== "object") {
     throw new TypeError("Stats response must be an object");
   }
-  if (!payload.monkeytype) {
-    payload.monkeytype = await loadMonkeytypeDirect(monkeytype).catch(() => null);
-  }
   return payload;
 };
 
-export const setupStats = ({ onTypingActivity } = {}) => {
+export const setupStats = async ({ onTypingActivity } = {}) => {
   const section = document.querySelector("#stats");
   if (!section) {
     onTypingActivity?.(null);
     return;
   }
 
-  return loadStats(section)
-    .then((stats) => {
-      renderStats(section, stats);
-      return stats.monkeytype?.testActivity ?? null;
-    })
-    .catch(() => {
-      setStatsFallback(section);
-      return null;
-    })
-    .then((testActivity) => { onTypingActivity?.(testActivity); });
+  const leetcodeUser = section.dataset.leetcodeUser || "lagsterino";
+  const monkeytypeUser = section.dataset.monkeytypeUser || "laggy";
+  const stats = await loadStats(leetcodeUser, monkeytypeUser).catch(() => null);
+  renderLeetCode(section, stats?.leetcode);
+  let monkeytype = stats?.monkeytype;
+  if (stats && !monkeytype) {
+    monkeytype = await loadMonkeytypeDirect(monkeytypeUser).catch(() => null);
+  }
+  renderMonkeytype(section, monkeytype);
+  onTypingActivity?.(monkeytype?.testActivity ?? null);
 };

@@ -5,6 +5,8 @@ import { readLeetCode, refreshLeetCode } from "./leetcode.js";
 
 const STATS_CACHE_CONTROL = "public, max-age=900";
 const UPSTREAM_TIMEOUT_MS = 8_000;
+// Both calendar providers must fit inside the browser's eight-second refresh window.
+const CONTRIBUTION_SOURCE_TIMEOUT_MS = 3_000;
 const noStore = { "cache-control": "no-store" };
 const jsonResponse = (data, init = {}) =>
   new Response(JSON.stringify(data), {
@@ -176,7 +178,7 @@ const fetchContributionSource = async (url, mime, headers) => {
   const upstream = await fetch(url, {
     headers,
     redirect: "manual",
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    signal: AbortSignal.timeout(CONTRIBUTION_SOURCE_TIMEOUT_MS),
   });
   if (!upstream.ok || !upstream.headers.get("content-type")?.includes(mime)) {
     await upstream.body?.cancel();

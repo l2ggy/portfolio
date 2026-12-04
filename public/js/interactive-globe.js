@@ -594,8 +594,8 @@ export const setupInteractiveGlobe = (markers = []) => {
       const nextScale = isZoomed ? getZoomScale() : 1;
       applyGlobeScale(nextScale);
       // Responsive layout changes must fit immediately; only tap-to-zoom should animate size.
-      for (const animation of globe.getAnimations()) {
-        if (["width", "height"].includes(animation.transitionProperty)) animation.finish();
+      for (const animation of globeFrame.getAnimations({ subtree: true })) {
+        if (["width", "height", "margin-bottom"].includes(animation.transitionProperty)) animation.finish();
       }
       refreshRenderScale(nextScale);
     });

@@ -34,6 +34,10 @@ test("LeetCode uses one daily request for the rolling calendar and stats, even o
   const env = { DB };
   let calls = 0;
   let unavailable = false;
+  const counts = [
+    { difficulty: "All", count: 228 }, { difficulty: "Easy", count: 100 },
+    { difficulty: "Medium", count: 128 }, { difficulty: "Hard", count: 0 },
+  ];
   const calendar = (days) => ({ submissionCalendar: JSON.stringify(Object.fromEntries(
     Object.entries(days).map(([date, submissions]) => [seconds(`${date}T00:00:00Z`), submissions]),
   )) });
@@ -49,7 +53,7 @@ test("LeetCode uses one daily request for the rolling calendar and stats, even o
     if (unavailable) return new Response(null, { status: 503 });
     return Response.json({ data: {
       matchedUser: {
-        submitStatsGlobal: { acSubmissionNum: [{ difficulty: "All", count: 228 }] },
+        submitStatsGlobal: { acSubmissionNum: counts },
         calendar2025: calendar({ "2025-12-26": 1, "2025-12-31": 3 }),
         calendar2026: calendar({ "2026-08-19": 2 }),
         calendar2027: calendar({ "2027-01-01": 1 }),
@@ -72,6 +76,11 @@ test("LeetCode uses one daily request for the rolling calendar and stats, even o
   assert.deepEqual(await refreshLeetCode(env, { now: nextDay }), { status: "skipped" });
   assert.deepEqual(await readLeetCode(env), first);
   assert.equal(calls, 2);
+
+  unavailable = false;
+  counts.pop();
+  await assert.rejects(refreshLeetCode(env, { now: new Date("2027-01-04T09:00:00Z") }), /invalid profile/);
+  assert.deepEqual(await readLeetCode(env), first);
 });
 
 test("the feed uses matching profiles case-insensitively and omits stale identities", async (t) => {

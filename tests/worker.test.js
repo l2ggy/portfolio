@@ -113,6 +113,18 @@ test("parseLeetCodeProfile maps solved and contest statistics", () => {
   });
 });
 
+test("parseLeetCodeProfile rejects ambiguous or invalid solved counts", () => {
+  const payload = structuredClone(LEETCODE_PROFILE);
+  const counts = payload.data.matchedUser.submitStatsGlobal.acSubmissionNum;
+  counts.push({ difficulty: "Hard", count: 12 });
+  assert.throws(() => parseLeetCodeProfile(payload), /invalid profile/);
+  counts.pop();
+  for (const value of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    counts[0].count = value;
+    assert.throws(() => parseLeetCodeProfile(payload), /invalid profile/);
+  }
+});
+
 test("parseLeetCodeProfile preserves a missing contest and rejects invalid payloads", () => {
   const payload = structuredClone(LEETCODE_PROFILE);
   payload.data.userContestRanking = null;

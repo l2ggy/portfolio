@@ -1,10 +1,10 @@
 import { splitHeroNameLetters } from "./hero-name.js";
-import { setupInteractiveGlobe } from "./interactive-globe.js?v=20260904-2";
+import { setupInteractiveGlobe } from "./interactive-globe.js?v=20261204";
 import { setupDetails } from "./easter-eggs/details.js?v=20260904";
 import { setupStatsEggs } from "./easter-eggs/stats.js?v=20261201-pulse-leetcode";
 import setupFooterRunner from "./easter-eggs/footer-runner.js?v=20261010";
-import { setupStats } from "./stats.js?v=20261201-pulse";
-import { initEntryInteractions, setupTheme } from "./theme.js?v=20261010-burgundy";
+import { setupStats } from "./stats.js?v=20261202";
+import { initEntryInteractions, setupTheme } from "./theme.js?v=20261202";
 
 const initMobileGlobePlacement = () => {
   const media = window.matchMedia("(max-width: 700px)");

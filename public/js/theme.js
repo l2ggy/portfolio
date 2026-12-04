@@ -1,6 +1,23 @@
 const storedThemeKey = "portfolio-theme-override";
 const storedBurgundyKey = "portfolio-burgundy";
 
+function readPreference(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function savePreference(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // The current page still uses its in-memory preferences.
+  }
+}
+
 export const initEntryInteractions = (setColorScheme) => {
   const tapIndentationQuery = window.matchMedia("(hover: none)");
   const toggleEntry = (entry) => {
@@ -27,8 +44,8 @@ export const setupTheme = () => {
   const themeToggle = document.querySelector("#theme-toggle");
   const root = document.documentElement;
   const systemThemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-  let overrideTheme = localStorage.getItem(storedThemeKey);
-  let burgundyEnabled = localStorage.getItem(storedBurgundyKey) === "true";
+  let overrideTheme = readPreference(storedThemeKey);
+  let burgundyEnabled = readPreference(storedBurgundyKey) === "true";
   let nameClicks = 0;
 
   const setColorScheme = (colorScheme) => {
@@ -46,11 +63,7 @@ export const setupTheme = () => {
     if (nameClicks < 10) return;
     nameClicks = 0;
     burgundyEnabled = !burgundyEnabled;
-    if (burgundyEnabled) {
-      localStorage.setItem(storedBurgundyKey, "true");
-    } else {
-      localStorage.removeItem(storedBurgundyKey);
-    }
+    savePreference(storedBurgundyKey, burgundyEnabled ? "true" : null);
     setColorScheme(null);
   });
 
@@ -78,7 +91,7 @@ export const setupTheme = () => {
       event.stopPropagation();
       const currentTheme = root.dataset.theme || getSystemTheme();
       overrideTheme = currentTheme === "dark" ? "light" : "dark";
-      localStorage.setItem(storedThemeKey, overrideTheme);
+      savePreference(storedThemeKey, overrideTheme);
       applyTheme(overrideTheme);
     });
   }
@@ -87,7 +100,7 @@ export const setupTheme = () => {
     const systemTheme = getSystemTheme();
     if (overrideTheme && overrideTheme !== systemTheme) {
       overrideTheme = null;
-      localStorage.removeItem(storedThemeKey);
+      savePreference(storedThemeKey, null);
     }
 
     if (!overrideTheme) {

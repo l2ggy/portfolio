@@ -3,6 +3,23 @@ import test from "node:test";
 
 import { initEntryInteractions, setupTheme } from "../public/js/theme.js";
 
+function visit() {
+  const root = { dataset: {}, classList: { add() {} } };
+  const home = new EventTarget();
+  const toggle = Object.assign(new EventTarget(), { classList: { toggle() {} }, setAttribute() {} });
+  const system = Object.assign(new EventTarget(), { matches: false });
+  globalThis.document = {
+    documentElement: root,
+    querySelector: (selector) => selector === ".logo-slot" ? home : toggle,
+  };
+  globalThis.window = { matchMedia: () => system, requestAnimationFrame: (callback) => callback() };
+  return { root, home, toggle, system, setBrand: setupTheme() };
+}
+
+function activate(home, times) {
+  for (let index = 0; index < times; index += 1) home.dispatchEvent(new Event("click"));
+}
+
 test("switching light/dark mode preserves the selected brand", (t) => {
   const root = { dataset: {}, classList: { add() {} } };
   const attributes = new Map();
@@ -53,21 +70,6 @@ test("ten name activations toggle burgundy and persist it across visits and mode
     delete globalThis.window;
     delete globalThis.localStorage;
   });
-  const visit = () => {
-    const root = { dataset: {}, classList: { add() {} } };
-    const home = new EventTarget();
-    const toggle = Object.assign(new EventTarget(), { classList: { toggle() {} }, setAttribute() {} });
-    const system = Object.assign(new EventTarget(), { matches: false });
-    globalThis.document = {
-      documentElement: root,
-      querySelector: (selector) => selector === ".logo-slot" ? home : toggle,
-    };
-    globalThis.window = { matchMedia: () => system, requestAnimationFrame: (callback) => callback() };
-    return { root, home, toggle, system, setBrand: setupTheme() };
-  };
-  const activate = (home, times) => {
-    for (let index = 0; index < times; index += 1) home.dispatchEvent(new Event("click"));
-  };
   let page = visit();
   activate(page.home, 9);
   assert.equal(page.root.dataset.colorScheme, undefined);
@@ -94,6 +96,29 @@ test("ten name activations toggle burgundy and persist it across visits and mode
   assert.equal(storage.has("portfolio-burgundy"), false);
   page = visit();
   assert.equal(page.root.dataset.colorScheme, undefined);
+});
+
+test("theme controls work in memory when storage access or operations throw", (t) => {
+  const blocked = () => { throw new Error("Storage blocked"); };
+  t.after(() => {
+    delete globalThis.localStorage;
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  for (const descriptor of [
+    { get: blocked },
+    { value: { getItem: blocked, setItem: blocked, removeItem: blocked } },
+  ]) {
+    Object.defineProperty(globalThis, "localStorage", { ...descriptor, configurable: true });
+    const { root, home, toggle, system } = visit();
+    assert.equal(root.dataset.theme, "light");
+    toggle.dispatchEvent(new Event("click"));
+    activate(home, 10);
+    assert.deepEqual(root.dataset, { theme: "dark", colorScheme: "burgundy" });
+    system.dispatchEvent(new Event("change"));
+    activate(home, 10);
+    assert.deepEqual(root.dataset, { theme: "light" });
+  }
 });
 
 test("entry selection toggles, switches, and clears with matching pressed states", (t) => {

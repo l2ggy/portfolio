@@ -17,6 +17,7 @@
   --bar-line: var(--line);
   --accent: #1e3765;
   --heatmap-accent: #1e3765;
+  scroll-padding-block: var(--header-h) var(--footer-h);
 }
 
 :root[data-theme="light"] {
