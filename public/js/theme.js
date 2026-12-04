@@ -35,6 +35,8 @@ export const initEntryInteractions = (setColorScheme) => {
   };
 
   document.addEventListener("click", (event) => {
+    // A click at the end of a drag selection should leave the palette in place.
+    if (event.detail && !event.target.closest("button, a") && document.getSelection()?.isCollapsed === false) return;
     const entry = event.target.closest(".subsection-item");
     toggleEntry(entry && (tapIndentationQuery.matches || entry.dataset.colorScheme) ? entry : null);
   });

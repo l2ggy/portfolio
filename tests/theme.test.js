@@ -124,6 +124,7 @@ test("theme controls work in memory when storage access or operations throw", (t
 test("entry selection toggles, switches, and clears with matching pressed states", (t) => {
   let click;
   let selectedBrand;
+  const selection = { isCollapsed: true };
   const entries = ["uoft", "amazon", "uoft", "helmholtz"].map((colorScheme) => ({
     dataset: { colorScheme },
     active: false,
@@ -139,6 +140,7 @@ test("entry selection toggles, switches, and clears with matching pressed states
   globalThis.document = {
     querySelector: () => entries.find((entry) => entry.active),
     addEventListener: (_, listener) => { click = listener; },
+    getSelection: () => selection,
   };
   globalThis.window = { matchMedia: () => ({ matches: false }) };
   t.after(() => { delete globalThis.document; delete globalThis.window; });
@@ -152,7 +154,13 @@ test("entry selection toggles, switches, and clears with matching pressed states
   select(entries.at(-1));
   assert.equal(selectedBrand, null);
   select(entries[0]);
-  select(null);
+  const clickOutside = () => click({ detail: 1, target: { closest: () => null } });
+  selection.isCollapsed = false;
+  clickOutside();
+  assert.equal(selectedBrand, "uoft", "a drag selection should keep the active palette");
+  assert.equal(entries[0].pressed, "true");
+  selection.isCollapsed = true;
+  clickOutside();
   assert.ok(entries.every((entry) => !entry.active && entry.pressed === "false"));
   assert.equal(selectedBrand, null);
 });
