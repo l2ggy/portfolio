@@ -1,5 +1,6 @@
 :root {
   --theme-duration: 280ms;
+  --theme-surface-transitions: background-color, border-color, outline-color, fill, stroke;
   --header-h: 48px;
   --footer-h: 36px;
   --globe-zoom-scale: 1.85;
@@ -139,9 +140,34 @@
 }
 
 :where(:root.is-theme-ready) :where(body, body *, body *::before, body *::after) {
-  transition-property: color, background-color, border-color, outline-color, fill, stroke;
+  transition-property: var(--theme-surface-transitions);
   transition-duration: var(--theme-duration);
   transition-timing-function: ease;
+}
+
+/* Transition explicit text colors so descendants inherit the animated value in Safari. */
+:where(:root.is-theme-ready) :where(
+  body,
+  .bar-content,
+  .topbar-content,
+  .logo-slot,
+  .hero p,
+  .section p,
+  .globe-visitor-count,
+  .entry[data-color-scheme] h3,
+  .entry-icon,
+  .entry-dates,
+  .project-tools,
+  .stat-value,
+  .percentile-viz,
+  .activity-pulse-tooltip,
+  .activity-pulse-empty,
+  .activity-pulse-values dt,
+  .tiny-race-prompt,
+  .tiny-race-prompt :is(.is-correct, .is-wrong),
+  .tiny-race-result
+) {
+  transition-property: color, var(--theme-surface-transitions);
 }
 
 * {
@@ -166,8 +192,6 @@ a,
 button {
   color: inherit;
   text-decoration: none;
-  /* Follow the parent's animated color without starting another transition. */
-  transition-property: background-color, border-color, outline-color, fill, stroke;
 }
 
 button {
@@ -569,6 +593,10 @@ body.is-globe-dragging * {
   border-radius: 8px;
 }
 
+.entry[data-color-scheme] h3 {
+  color: var(--text);
+}
+
 .entry[data-color-scheme].is-active h3 {
   color: var(--accent);
 }
@@ -591,6 +619,7 @@ body.is-globe-dragging * {
   grid-template-columns: var(--entry-icon-size) minmax(0, 1fr);
   gap: var(--space-2);
   align-items: center;
+  -webkit-text-size-adjust: 100%;
 }
 
 .entry-theme-toggle {
