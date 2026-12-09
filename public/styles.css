@@ -619,6 +619,10 @@ body.is-globe-dragging * {
   grid-template-columns: var(--entry-icon-size) minmax(0, 1fr);
   gap: var(--space-2);
   align-items: center;
+}
+
+.entry,
+#contact .entries {
   -webkit-text-size-adjust: 100%;
 }
 
