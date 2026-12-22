@@ -107,18 +107,16 @@ export const loadLand = async (repaint) => {
   let active = new Map();
   let detailed;
   const point = [];
-  return ({ cx, cy, radius, width, height }, project) => {
-    if (radius < 850) {
+  const ringsFor = ({ cx, cy, radius, width, height }, project, expanded = false) => {
+    const zoom = expanded || radius >= 850 ? load(overview) : null;
+    // Release decoded regional detail as soon as the wider view no longer needs it.
+    if (!zoom || radius < Math.max(5000, 4 * Math.max(width, height))) {
       if (active.size) {
         active.clear();
         detailed = null;
       }
-      return world.rings;
+      return zoom?.rings ?? world.rings;
     }
-    const zoom = load(overview);
-    if (!zoom) return world.rings;
-    // Keep a wide view inexpensive even on a very large display.
-    if (radius < Math.max(5000, 4 * Math.max(width, height))) return zoom.rings;
 
     // Orthographic projection cannot enlarge a region's bounding sphere.
     const visible = [];
@@ -136,13 +134,13 @@ export const loadLand = async (repaint) => {
         else load(region);
       }
     }
-    if (!visible.length) return zoom.rings;
     if (visible.length !== active.size || visible.some(block => !active.has(block))) {
       // Retain the compact bytes for revisits, but only keep the visible
       // coastlines expanded into 3D vectors.
       active = new Map(visible.map(block => [block, active.get(block) ?? decodeLand(block.bytes, true)]));
-      detailed = refineLand(zoom.rings, [...active.values()]);
+      detailed = active.size ? refineLand(zoom.rings, [...active.values()]) : null;
     }
-    return detailed;
+    return detailed ?? zoom.rings;
   };
+  return { ringsFor, preloadZoom: () => load(overview) };
 };

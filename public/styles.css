@@ -473,8 +473,8 @@ button {
   border-top-color: var(--line);
   outline-color: var(--text);
   /* The canvas reads fill for land and stroke for water during theme transitions. */
-  fill: rgba(220, 220, 220, 0.84);
-  stroke: rgba(25, 25, 25, 0.667);
+  fill: color-mix(in srgb, #dcdcdc 84%, var(--bg));
+  stroke: color-mix(in srgb, #191919 66.7%, var(--bg));
   transition:
     color var(--theme-duration) ease,
     border-top-color var(--theme-duration) ease,
@@ -494,8 +494,13 @@ button {
 }
 
 :root[data-theme="light"] .hero-globe {
-  fill: rgba(25, 25, 25, 0.84);
-  stroke: rgba(220, 220, 220, 0.667);
+  fill: color-mix(in srgb, #191919 84%, var(--bg));
+  stroke: color-mix(in srgb, #dcdcdc 66.7%, var(--bg));
+}
+
+@supports not (color: color-mix(in srgb, black, white)) {
+  .hero-globe { fill: #bcbcbc; stroke: #171717; }
+  :root[data-theme="light"] .hero-globe { fill: #3c3c3c; stroke: #e4e4e4; }
 }
 
 .hero-globe:active {
@@ -1010,6 +1015,7 @@ body:has(> .globe-view[open]) > :is(.bar, main) {
 .hero-globe:focus-visible { outline-style: solid; outline-width: 1px; outline-offset: 4px; }
 
 @media (prefers-reduced-motion: reduce) {
+  .globe-view .hero-globe,
   :root body,
   :root body *,
   :root body *::before,

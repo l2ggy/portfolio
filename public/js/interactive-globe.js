@@ -1,4 +1,4 @@
-import { geoToVector, loadLand } from "./globe-land.js";
+import { geoToVector, loadLand } from "./globe-land.js?v=20261222-smooth";
 
 const TAU = Math.PI * 2;
 // Normalize velocity and damping to the original motion at any refresh rate.
@@ -15,6 +15,29 @@ const markerLabel = ({ city, country }) => {
   countries ??= new Intl.DisplayNames("en", { type: "region", fallback: "none" });
   const region = /^[A-Z]{2}$/.test(country) ? countries.of(country) : null;
   return [city, region].filter(Boolean).join(", ") || "Unknown location";
+};
+
+const cityKey = (city, country) => `${country}:${city.normalize().toLowerCase()}`;
+
+export const globeMarkers = (locations) => {
+  const cities = new Map();
+  for (const location of locations) {
+    if (!Number.isFinite(location?.lat) || !Number.isFinite(location.lon)) continue;
+    const city = location.city?.trim();
+    const country = location.country?.trim().toUpperCase();
+    const key = city && country ? cityKey(city, country) : location;
+    const count = Number.isFinite(location.count) ? location.count : 1;
+    // The API returns the most visited coordinates first. Keep those for each city.
+    const marker = cities.get(key);
+    if (marker) marker.count += count;
+    else cities.set(key, { lat: location.lat, lon: location.lon, city, country, count });
+  }
+
+  // Toronto uses the fixed home pin, painted last so it stays visible.
+  const key = cityKey(HOME_MARKER.city, HOME_MARKER.country);
+  const home = { ...HOME_MARKER, count: cities.get(key)?.count ?? 0, isHome: true };
+  cities.delete(key);
+  return [...cities.values(), home].map(({ lat, lon, ...marker }) => ({ ...marker, vector: geoToVector(lat, lon) }));
 };
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -58,7 +81,8 @@ const createRotation = (yaw, pitch) => {
   const sinYaw = Math.sin(yaw);
   const cosPitch = Math.cos(pitch);
   const sinPitch = Math.sin(pitch);
-  return ([x, y, z], result = []) => {
+  return (point, result = []) => {
+    const x = point[0], y = point[1], z = point[2];
     const depth = -x * sinYaw + z * cosYaw;
     result[0] = x * cosYaw + z * sinYaw;
     result[1] = y * cosPitch - depth * sinPitch;
@@ -143,6 +167,12 @@ const horizonAngle = (a, b) => {
 };
 
 const renderLand = (ctx, { cx, cy, radius, size, width, height }, project, rings, landColor, oceanColor) => {
+  // Opaque theme colors let us rasterize the detailed coast only once.
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, TAU);
+  ctx.fillStyle = oceanColor;
+  ctx.fill();
+
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(radius, radius);
@@ -152,12 +182,12 @@ const renderLand = (ctx, { cx, cy, radius, size, width, height }, project, rings
   const bottom = (cy - height - 1) / radius;
   const top = (cy + 1) / radius;
   const cropped = width < size || height < size;
-  const outsideEdge = ([x, y, z]) => {
-    if (z < 0) return 0;
-    if (x < left) return 1;
-    if (x > right) return 2;
-    if (y < bottom) return 3;
-    if (y > top) return 4;
+  const outsideEdge = (point) => {
+    if (point[2] < 0) return 0;
+    if (point[0] < left) return 1;
+    if (point[0] > right) return 2;
+    if (point[1] < bottom) return 3;
+    if (point[1] > top) return 4;
     return 0;
   };
   // Reuse the endpoints of each segment across all coastlines.
@@ -187,20 +217,15 @@ const renderLand = (ctx, { cx, cy, radius, size, width, height }, project, rings
       }
       if (b[2] >= 0 && (!side || side !== edge)) ctx.lineTo(b[0], -b[1]);
       edge = side;
-      [a, b] = [b, a];
+      const previous = a;
+      a = b;
+      b = previous;
     }
   }
 
   // Filling implicitly closes every ring. Explicit closePath calls would
   // repeatedly recalculate bounds for the growing coastline path.
   ctx.fillStyle = landColor;
-  ctx.fill("evenodd");
-  // The same path plus a circle fills just the ocean. Add the two
-  // antialiased edges so the page doesn't show through the coast.
-  ctx.moveTo(1, 0);
-  ctx.arc(0, 0, 1, 0, TAU);
-  ctx.globalCompositeOperation = "lighter";
-  ctx.fillStyle = oceanColor;
   ctx.fill("evenodd");
   ctx.restore();
 };
@@ -224,10 +249,9 @@ const renderMarkers = (ctx, { cx, cy, radius, dpr, width, height, dotScale = rad
 
     const x = cx + rotatedX * radius;
     const y = cy - rotatedY * radius;
-    const weight = Number.isFinite(marker.count) ? marker.count : 1;
     const dot = marker.isHome
       ? Math.max(2.8, dotScale * 0.022)
-      : Math.max(hits ? 3 * dpr : 1.4, dotScale * (0.012 + Math.min(weight, 12) * 0.0016));
+      : Math.max(hits ? 3 * dpr : 1.4, dotScale * (0.012 + Math.min(marker.count, 12) * 0.0016));
     const edge = dot * (marker.isHome ? 1.8 : 1) + outline;
     if (x < -edge || y < -edge || x > width + edge || y > height + edge) continue;
 
@@ -277,8 +301,7 @@ export const setupInteractiveGlobe = () => {
   let offsetX = 0;
   let offsetY = 0;
   let pinch = null;
-  const home = { ...HOME_MARKER, isHome: true, vector: geoToVector(HOME_MARKER.lat, HOME_MARKER.lon) };
-  let renderableMarkers = [home];
+  let renderableMarkers = globeMarkers([]);
   const canvas = globe.querySelector("canvas");
   const ctx = canvas?.getContext("2d", { alpha: true });
   if (!ctx) {
@@ -295,12 +318,12 @@ export const setupInteractiveGlobe = () => {
   let pointerId = null;
   let previousX = 0;
   let previousY = 0;
+  let lastMoveTime = 0;
   let cssSize = 0;
   let sphere = null;
   let land = null;
   let landColor;
   let oceanColor;
-  let backgroundColor;
   let lineColor = "#d9dce1";
   let textColor = "#15191f";
   let accentColor = "#1E3765";
@@ -354,7 +377,6 @@ export const setupInteractiveGlobe = () => {
     const styles = getComputedStyle(globe);
     landColor = styles.fill;
     oceanColor = styles.stroke;
-    backgroundColor = styles.getPropertyValue("--bg").trim();
     lineColor = styles.borderTopColor;
     textColor = styles.outlineColor;
     accentColor = styles.color;
@@ -425,7 +447,8 @@ export const setupInteractiveGlobe = () => {
     }
 
     if (land) {
-      renderLand(ctx, scene, project, land(scene, project), landColor, oceanColor);
+      const expanded = view.open || (mobileLayoutQuery.matches && isZoomed);
+      renderLand(ctx, scene, project, land.ringsFor(scene, project, expanded), landColor, oceanColor);
       renderMarkers(ctx, scene, project, renderableMarkers, accentColor, view.open ? hits : null, selected);
     } else {
       ctx.beginPath();
@@ -443,16 +466,6 @@ export const setupInteractiveGlobe = () => {
     ctx.lineWidth = Math.max(1, dpr);
     ctx.stroke();
     ctx.globalAlpha = 1;
-
-    if (view.open) {
-      // Keep the blurred portfolio visible only outside the globe.
-      ctx.globalCompositeOperation = "destination-over";
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, TAU);
-      ctx.fillStyle = backgroundColor;
-      ctx.fill();
-      ctx.globalCompositeOperation = "source-over";
-    }
   };
 
   const sizeGlobe = (animate = false) => {
@@ -537,15 +550,21 @@ export const setupInteractiveGlobe = () => {
 
   // Offsets are in unzoomed globe radii, so resizing preserves the point in view.
   const moveView = (target, x, y, dx = 0, dy = 0) => {
+    const nextZoom = clamp(target, 1, MAX_ZOOM);
+    if (nextZoom === zoom && !dx && !dy) return;
     expansion?.finish();
     clearMarker();
+    hits.length = 0; // Ignore hover events until the new positions have painted.
     velocity = 0;
     const radius = cssSize * RADIUS_RATIO;
-    const nextZoom = clamp(target, 1, MAX_ZOOM);
     const ratio = nextZoom / zoom;
     // Keep the point under the cursor or between the fingers fixed as the scale changes.
-    offsetX = offsetX * ratio + ((x - view.clientWidth / 2) * (1 - ratio) + dx) / radius;
-    offsetY = offsetY * ratio + ((y - view.clientHeight / 2) * (1 - ratio) + dy) / radius;
+    if (ratio !== 1) {
+      dx += (x - view.clientWidth / 2) * (1 - ratio);
+      dy += (y - view.clientHeight / 2) * (1 - ratio);
+    }
+    offsetX = offsetX * ratio + dx / radius;
+    offsetY = offsetY * ratio + dy / radius;
     zoom = nextZoom;
     const distance = Math.hypot(offsetX, offsetY);
     if (distance > zoom - 1) {
@@ -592,6 +611,7 @@ export const setupInteractiveGlobe = () => {
   };
 
   const inspectMarker = (event) => {
+    if (!hits.length) return;
     expansion?.finish();
     // Match the actual canvas, including its offset and density during pinch zoom.
     const rect = canvas.getBoundingClientRect();
@@ -601,12 +621,22 @@ export const setupInteractiveGlobe = () => {
     const y = event.clientY - rect.top;
     const touch = event.pointerType === "touch";
     let nearest = null;
-    let distance = Infinity;
+    let best = Infinity;
     for (const hit of hits) {
-      const d = Math.hypot(x - hit.x * scale, y - hit.y * scale);
-      if (d <= distance && d <= Math.max((touch ? 22 : 9) / pageScale, hit.dot * scale + 4 / pageScale)) {
+      const squared = (x - hit.x * scale) ** 2 + (y - hit.y * scale) ** 2;
+      const radius = hit.dot * scale;
+      const reach = Math.max((touch ? 22 : 9) / pageScale, radius + 4 / pageScale);
+      if (squared > reach * reach) continue;
+      // The blue home dot is painted over nearby cities until zoom separates them.
+      if (hit.isHome && squared <= radius * radius) {
         nearest = hit;
-        distance = d;
+        break;
+      }
+      // Compare overlapping dots by how close the pointer is to each dot's center.
+      const score = squared / (radius * radius);
+      if (score <= best) {
+        nearest = hit;
+        best = score;
       }
     }
     if (nearest === selected) return;
@@ -631,7 +661,8 @@ export const setupInteractiveGlobe = () => {
       const x = start.left + start.width / 2 - view.clientWidth / 2;
       const y = start.top + start.height / 2 - view.clientHeight / 2;
       const transform = `translate(${x}px, ${y}px) scale(${start.width / cssSize})`;
-      expansion = globe.animate([{ transform }, { transform: "none" }], {
+      // Keep the dialog's focus outline outside the viewport throughout the animation.
+      expansion = canvas.animate([{ transform }, { transform: "none" }], {
         duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)",
       });
       expansion.onfinish = () => { expansion = null; };
@@ -657,12 +688,17 @@ export const setupInteractiveGlobe = () => {
     previousY = event.clientY;
     pointerStartX = event.clientX;
     pointerStartY = event.clientY;
+    lastMoveTime = event.timeStamp;
     pointerMoved = false;
     velocity = 0;
-    document.body.classList.add("is-globe-dragging");
     globe.setPointerCapture(event.pointerId);
     if (view.open) clearMarker();
-    else holdTimer = window.setTimeout(openView, HOLD_MS);
+    else {
+      document.body.classList.add("is-globe-dragging");
+      // Give the finer coastline the duration of the hold to load.
+      land?.preloadZoom();
+      holdTimer = window.setTimeout(openView, HOLD_MS);
+    }
   };
 
   const onPointerMove = (event) => {
@@ -694,7 +730,11 @@ export const setupInteractiveGlobe = () => {
     const dragScale = view.open ? 300 / cssSize : event.pointerType === "touch" ? 1.45 : 1;
     yaw += deltaX * 0.012 * dragScale;
     pitch = clamp(pitch + deltaY * 0.008 * dragScale, -1.3, 1.3);
-    velocity = deltaX * 0.00075 * dragScale;
+    // Smooth the release speed over time, independent of pointer sampling rate.
+    const elapsed = Math.max(1, event.timeStamp - lastMoveTime || BASE_FRAME_MS);
+    lastMoveTime = event.timeStamp;
+    const speed = deltaX * dragScale * 0.00075 * BASE_FRAME_MS / elapsed;
+    velocity += (clamp(speed, -0.04, 0.04) - velocity) * (1 - Math.exp(-elapsed / 35));
     requestPaint();
   };
 
@@ -720,8 +760,8 @@ export const setupInteractiveGlobe = () => {
     }
     if (event.pointerId !== pointerId) return;
     releasePointer();
-    if (event.type !== "pointerup") velocity = 0;
-    else if (!pointerMoved) {
+    if (event.type !== "pointerup" || event.timeStamp - lastMoveTime > 80) velocity = 0;
+    if (event.type === "pointerup" && !pointerMoved) {
       if (view.open) inspectMarker(event);
       else if (mobileLayoutQuery.matches) {
         isZoomed = !isZoomed;
@@ -832,6 +872,7 @@ export const setupInteractiveGlobe = () => {
   };
   globe.addEventListener("transitionend", finishTransition);
   globe.addEventListener("transitioncancel", finishTransition);
+  globe.addEventListener("focus", () => land?.preloadZoom());
   globe.addEventListener("pointerdown", onPointerDown);
   globe.addEventListener("pointermove", onPointerMove);
   globe.addEventListener("pointerup", onPointerUp);
@@ -906,10 +947,8 @@ export const setupInteractiveGlobe = () => {
   });
 
   return (markers) => {
-    renderableMarkers = markers
-      .filter((marker) => Number.isFinite(marker?.lat) && Number.isFinite(marker?.lon))
-      .map(({ lat, lon, count, city, country }) => ({ vector: geoToVector(lat, lon), count, city, country }));
-    renderableMarkers.push(home);
+    clearMarker();
+    renderableMarkers = globeMarkers(markers);
     if (cssSize) requestPaint();
   };
 };

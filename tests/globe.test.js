@@ -4,10 +4,11 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { decodeLand, geoToVector, loadLand, refineLand } from "../public/js/globe-land.js";
-import { fitGlobeScale, globeSurface, rotateGlobeVector, setupInteractiveGlobe } from "../public/js/interactive-globe.js";
+import { fitGlobeScale, globeMarkers, globeSurface, rotateGlobeVector, setupInteractiveGlobe } from "../public/js/interactive-globe.js";
 
 const readMap = id => readFile(new URL(`../public/data/earth/${id}.bin`, import.meta.url));
 const land = await readMap("world");
+const zoomLand = await readMap("zoom");
 
 // Intersect a parallel with the actual decoded rings. Each crossing toggles
 // the fill, so islands inside lakes must toggle the land back on.
@@ -44,7 +45,7 @@ test("the small map includes all five Great Lakes and fits the old compressed by
 });
 
 test("regional detail replaces each overview vertex exactly once and restores islands in lakes", async () => {
-  const { rings, regions } = decodeLand(await readMap("zoom"));
+  const { rings, regions } = decodeLand(zoomLand);
   checkLakes(rings);
   const tiles = [];
   for (const { id, blocks } of regions) {
@@ -65,17 +66,16 @@ test("regional detail replaces each overview vertex exactly once and restores is
   assert.ok(!containsLand(detail, 0, 0), "no placeholder island in the Atlantic");
 });
 
-test("only magnification loads detail and missing regions keep the overview usable", async (t) => {
-  const zoom = await readMap("zoom");
+test("the small globe loads only the world map and missing regions keep the overview usable", async (t) => {
   const requests = [];
   t.mock.method(globalThis, "fetch", async (url) => {
     requests.push(url);
     if (url.endsWith("/world.bin")) return new Response(land);
-    if (url.endsWith("/zoom.bin")) return new Response(zoom);
+    if (url.endsWith("/zoom.bin")) return new Response(zoomLand);
     return new Response(null, { status: 404 });
   });
   let paints = 0;
-  const map = await loadLand(() => paints++);
+  const { ringsFor: map } = await loadLand(() => paints++);
   const project = point => rotateGlobeVector(point, -0.4, 0.05);
   const [x, y] = project(geoToVector(43.65, -79.38));
   const scene = radius => ({ radius, width: 800, height: 800, cx: 400 - x * radius, cy: 400 + y * radius });
@@ -86,6 +86,7 @@ test("only magnification loads detail and missing regions keep the overview usab
   assert.equal(paints, 1);
   const overview = map(scene(1800), project);
   assert.ok(overview.length > world.length);
+  assert.equal(map(scene(360), project, true), overview);
   assert.equal(requests.length, 2);
   assert.equal(map(scene(50000), project), overview);
   await setImmediate();
@@ -108,7 +109,7 @@ test("deep zoom only refines the visible area and revisiting it reuses the downl
     await Promise.all(requests.values());
     await setImmediate();
   };
-  const map = await loadLand(() => {});
+  const { ringsFor: map } = await loadLand(() => {});
   const project = point => rotateGlobeVector(point, -0.4, 0.05);
   const [x, y] = project(geoToVector(45.8, -82.2));
   const radius = 50000;
@@ -125,6 +126,33 @@ test("deep zoom only refines the visible area and revisiting it reuses the downl
   map({ radius: 300 }, project);
   assert.equal(map(scene, project).length, detail.length);
   assert.equal(requests.size, count);
+});
+
+test("one dot per city and country combines visits and keeps the Toronto home pin", () => {
+  const locations = [
+    { city: "Toronto", country: "CA", lat: 43.71, lon: -79.4, count: 20 },
+    { city: "London", country: "CA", lat: 42.98, lon: -81.23, count: 7 },
+    { city: "London", country: "GB", lat: 51.5, lon: -0.12, count: 5 },
+    { city: " LONDON ", country: "ca", lat: 42.95, lon: -81.34, count: 3 },
+    { city: "Toronto", country: "CA", lat: 43.65, lon: -79.38, count: 2 },
+  ];
+  const markers = globeMarkers(locations);
+  assert.equal(markers.length, 3);
+  assert.deepEqual(markers.map(m => [m.city, m.country, m.count]), [
+    ["London", "CA", 10], ["London", "GB", 5], ["Toronto", "CA", 22],
+  ]);
+  assert.deepEqual(markers[0].vector, geoToVector(42.98, -81.23));
+  assert.equal(markers[2].isHome, true);
+  assert.deepEqual(markers[2].vector, geoToVector(43.65, -79.38));
+});
+
+test("incomplete location labels stay separate", () => {
+  const markers = globeMarkers([
+    { city: null, country: "CA", lat: 44, lon: -79 },
+    { city: null, country: "CA", lat: 45, lon: -73 },
+    { city: "London", country: null, lat: 51, lon: null },
+  ]);
+  assert.equal(markers.length, 3); // Two unnamed points and home.
 });
 
 test("globe zoom fits both the available height and width", () => {
@@ -175,6 +203,7 @@ test("mathematical globe rotation preserves the sphere", () => {
 const mountGlobe = async (t, viewport = {}) => {
   t.mock.method(globalThis, "fetch", async (url) => {
     if (url === "/data/earth/world.bin") return new Response(land);
+    if (url === "/data/earth/zoom.bin") return new Response(zoomLand);
     return new Response(null, { status: 404 });
   });
   const events = new Map();
@@ -183,7 +212,9 @@ const mountGlobe = async (t, viewport = {}) => {
   const frames = new Set();
   const context = {
     save() {}, restore() {}, translate() {}, scale() {}, clearRect() {},
-    moveTo() {}, beginPath() {}, closePath() {}, stroke() {}, fill() {},
+    moveTo() {}, beginPath() {}, closePath() {}, stroke() {},
+    coastFills: 0,
+    fill(rule) { if (rule === "evenodd") this.coastFills++; },
     arc(x, y, radius) {
       if (radius > 1 && radius < 100) this.dot = { x, y, radius };
       if (radius > 100) this.sphere = { x, y, radius };
@@ -213,12 +244,14 @@ const mountGlobe = async (t, viewport = {}) => {
     },
   });
   const bounds = () => view.open ? { width: 393, height: 630, left: 0, top: 0 } : frame.getBoundingClientRect();
-  const canvas = { getContext: () => context, getBoundingClientRect: bounds, style: {} };
+  const canvas = {
+    getContext: () => context, getBoundingClientRect: bounds, style: {},
+    animate: () => ({ finish() {} }),
+  };
   const globe = {
     closest: () => frame,
     querySelector: () => canvas,
     getBoundingClientRect: bounds,
-    animate: () => ({ finish() {} }),
     focus() {},
     blur() {},
     setPointerCapture() {},
@@ -351,6 +384,34 @@ test("holding still costs no frames, a drag paints once per frame, and pinch can
   assert.equal(frames.size, 1);
 });
 
+test("the same swipe coasts equally across input rates and stopping before release cancels momentum", async (t) => {
+  const swipe = async (samples, pause = 0) => {
+    let drift;
+    await t.test(`${samples} samples, ${pause} ms pause`, async (t) => {
+      const { events, tick, context } = await mountGlobe(t);
+      events.get("keydown")({ key: "Enter", preventDefault() {} });
+      tick(1);
+      const fire = (type, step, timeStamp) => events.get(type)({
+        type, timeStamp, pointerType: "touch", pointerId: 1, button: 0,
+        clientX: 120 + 96 * step / samples, clientY: 180, preventDefault() {},
+      });
+      fire("pointerdown", 0, 0);
+      for (let i = 1; i <= samples; i++) fire("pointermove", i, i * 100 / samples);
+      tick(100);
+      const start = context.dot.x;
+      fire("pointerup", samples, 100 + pause);
+      tick(110 + pause);
+      tick(127 + pause);
+      drift = context.dot.x - start;
+    });
+    return drift;
+  };
+  const drift = await swipe(6);
+  assert.ok(drift > 0);
+  assert.ok(Math.abs(drift - await swipe(12)) < 1e-6);
+  assert.ok(Math.abs(await swipe(6, 120)) < 1, "only the slow automatic rotation resumes");
+});
+
 test("globe forms cycle locally and keyboard reset preserves browser shortcuts", async (t) => {
   const { globe, events, attributes } = await mountGlobe(t);
   assert.equal(globe.tabIndex, 0);
@@ -375,6 +436,29 @@ test("globe forms cycle locally and keyboard reset preserves browser shortcuts",
   assert.equal(mode(), "earth");
   assert.equal(key("ArrowLeft"), true);
   assert.equal(key("Tab"), false);
+});
+
+test("a hold loads the finer coastline before the first full-screen frame at 1×", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { events, context, tick, view } = await mountGlobe(t);
+  const small = context.lines;
+  assert.equal(fetch.mock.callCount(), 1);
+  events.get("pointerdown")({ button: 0, pointerId: 1, pointerType: "touch", clientX: 120, clientY: 120 });
+  await setImmediate();
+  assert.equal(fetch.mock.calls[1].arguments[0], "/data/earth/zoom.bin");
+  assert.equal(view.open, false);
+  t.mock.timers.tick(500);
+  context.lines = 0;
+  context.coastFills = 0;
+  tick(10);
+  assert.ok(view.open);
+  assert.ok(context.lines > small);
+  assert.equal(context.coastFills, 1, "rasterize the detailed shoreline only once");
+  assert.equal(fetch.mock.callCount(), 2);
+  view.close();
+  context.lines = 0;
+  tick(20);
+  assert.equal(context.lines, small);
 });
 
 test("only a stationary hold expands the globe and its release does not trigger mobile zoom", async (t) => {
@@ -407,6 +491,7 @@ test("only a stationary hold expands the globe and its release does not trigger 
 test("hover and tap select only drawn dots and pause rotation until dismissed", async (t) => {
   const { setMarkers, events, frames, label, tick } = await mountGlobe(t);
   setMarkers([
+    { lat: 43.84, lon: -79.5, city: "Vaughan", country: "CA" },
     { lat: 48.14, lon: 11.58, city: "Munich", country: "DE" },
     { lat: 0, lon: 120, city: "Hidden", country: "XX" },
   ]);
@@ -426,7 +511,7 @@ test("hover and tap select only drawn dots and pause rotation until dismissed", 
   events.get("pointerleave")({ pointerType: "mouse" });
   assert.equal(label.hidden, true);
   assert.equal(frames.size, 1);
-  const tap = point(43.65, -79.38, "touch");
+  const tap = point(43.84, -79.5, "touch"); // Vaughan is under Toronto's home dot at 1×.
   events.get("pointerdown")(tap);
   events.get("pointerup")({ ...tap, type: "pointerup" });
   events.get("pointerleave")(tap);
@@ -447,6 +532,8 @@ test("wheel zoom anchors the selected city and keeps dots and canvas at their or
     assert.ok(event.defaultPrevented);
   };
   wheel(-10000);
+  events.get("pointermove")(pointer);
+  assert.equal(label.hidden, true, "old hit targets expire before the next frame");
   tick(2);
   assert.ok(fetch.mock.calls.some(({ arguments: [url] }) => url === "/data/earth/zoom.bin"));
   assert.equal(frames.size, 0);
@@ -456,6 +543,10 @@ test("wheel zoom anchors the selected city and keeps dots and canvas at their or
   assert.deepEqual([canvas.width, canvas.height], [1179, 1890]);
   events.get("pointermove")(pointer);
   assert.equal(label.textContent, "Toronto, Canada");
+  tick(2.5);
+  wheel(-100);
+  assert.equal(label.hidden, false, "extra scrolling at the limit keeps the selected dot");
+  assert.equal(frames.size, 0);
   wheel(10000);
   tick(3);
   assert.equal(label.hidden, true);

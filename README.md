@@ -19,7 +19,8 @@ At runtime, the Worker serves static files through the `ASSETS` binding and expo
 - `public/index.html` applies the saved or system theme before the first paint.
 - `public/js/main.js` initializes theme controls, remote stats, visit tracking, and the interactive globe.
 - Hold the globe for half a second or focus it and press Enter to expand it. Drag to rotate, then scroll or pinch to zoom in on a cluster. Drag to pan while zoomed. Hover over or tap a dot to see its location. The + and − keys zoom and 0 resets the view. Press Escape or use the close button to return. A short tap on the inline globe still toggles mobile zoom.
-- The globe uses [Natural Earth land](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/) and [lakes](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-lakes/) at 1:10 million scale. Run `node scripts/build-land.mjs` to regenerate `public/data/earth/` from the pinned public-domain GeoJSON. Only the small world map is needed on load. Zooming adds more detailed coastlines, then regional sections of the original geometry.
+- The globe combines visits with the same city and country into one dot. Toronto's visits share the home marker. Locations with incomplete labels stay separate.
+- The globe uses [Natural Earth land](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/) and [lakes](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-lakes/) at 1:10 million scale. Run `node scripts/build-land.mjs` to regenerate `public/data/earth/` from the pinned public-domain GeoJSON. Only the small world map is needed on load. Pressing or focusing the globe starts loading finer coastlines for the enlarged view. Deep zoom loads regional detail as needed.
 
 ### Backend (`src/worker.js`)
 
