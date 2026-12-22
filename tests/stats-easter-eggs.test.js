@@ -32,12 +32,12 @@ test("heatmap and Life share a snapshot across activation, rollover, cancellatio
   const chart = (size, live = false) => {
     const svg = element({ width: "663", height: "104" });
     svg.localName = "svg";
+    if (!live) svg.setAttribute("data-start", "2025-08-31");
     for (let i = 0; i < size; i++) {
       svg.append(element({
         x: String(15 + Math.floor(i / 7) * 12), y: String(20 + i % 7 * 12),
         width: "10", height: "10", "data-score": String((i + Number(live)) % 5),
-        "data-date": new Date(Date.UTC(2025, 8, 3 + i)).toISOString().slice(0, 10),
-        ...(!live && { "data-count": "3" }),
+        ...(live ? { "data-date": new Date(Date.UTC(2025, 8, 3 + i)).toISOString().slice(0, 10) } : { "data-count": "3" }),
       }));
     }
     return svg;
@@ -97,6 +97,7 @@ test("heatmap and Life share a snapshot across activation, rollover, cancellatio
   assert.equal(wrap.getAttribute("aria-pressed"), "false", "preparing must not start Life");
   const snapshot = wrap.children[0];
   assert.equal(snapshot, image);
+  assert.equal(snapshot.hasAttribute("data-start"), false, "live cells carry their own dates");
   assert.ok(original.every((cell, i) => snapshot.children[i] === cell));
   assert.equal(original[0].getAttribute("data-score"), "1", "match by position, independent of input order");
   assert.equal(original[0].hasAttribute("data-count"), false, "legacy data clears old counts");
@@ -220,7 +221,14 @@ test("the first HTML response includes a complete contribution chart without Jav
   const svg = html.match(/<svg[^>]+id="github-heatmap"[\s\S]*?<\/svg>/)?.[0];
   assert.ok(svg);
   assert.match(svg, /width="663" height="104"/);
-  assert.ok((svg.match(/<rect /g) || []).length >= 300);
-  assert.equal((svg.match(/data-score=/g) || []).length, (svg.match(/data-date=/g) || []).length);
+  const start = svg.match(/data-start="([^"]+)"/)?.[1];
+  assert.equal(new Date(start).getUTCDay(), 0, "the bundled calendar starts on Sunday");
+  const cells = svg.match(/<rect [^>]+>/g);
+  assert.ok(cells.length >= 365 && cells.length <= 371);
+  for (const [index, cell] of cells.entries()) {
+    assert.ok(cell.includes(`x="${27 + 12 * Math.floor(index / 7)}" y="${20 + 12 * (index % 7)}"`));
+    assert.match(cell, /width="10" height="10"/);
+    assert.equal(cell.includes("data-score="), cell.includes("data-count="));
+  }
   assert.doesNotMatch(svg, /Loading|<script|<image|\son\w+=/);
 });

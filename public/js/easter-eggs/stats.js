@@ -37,8 +37,9 @@ function setAttribute(node, key, value) {
   else node.setAttribute(key, next);
 }
 
-// The bundled chart is row-first and GitHub's is column-first. Match cells by position.
+// Match cells by position so a refresh can reuse them even when the dates shift.
 function updateChart(svg, root, days, width, height) {
+  svg.removeAttribute("data-start");
   setAttribute(svg, "width", width);
   setAttribute(svg, "height", height);
   setAttribute(svg, "viewBox", `0 0 ${width} ${height}`);
@@ -82,20 +83,24 @@ function createLifeBoard(svg, source) {
   const root = parsed?.documentElement ?? svg;
   const width = Number(root.getAttribute("width"));
   const height = Number(root.getAttribute("height"));
-  const rects = root.querySelectorAll("rect[data-date][data-score]");
+  // Only the bundled cells are guaranteed to be consecutive, in UTC date order.
+  const start = parsed ? null : root.getAttribute("data-start");
+  const startTime = start && Date.parse(start);
+  const rects = root.querySelectorAll(start ? "rect" : "rect[data-date][data-score]");
   if (root.localName !== "svg" || parsed?.querySelector("parsererror")
       || !Number.isFinite(width) || width <= 0 || width > 2048
       || !Number.isFinite(height) || height <= 0 || height > 512
       || rects.length < 300 || rects.length > 378) throw new Error("Invalid contribution graph");
 
-  const entries = Array.from(rects, (rect) => {
+  const entries = Array.from(rects, (rect, index) => {
     const x = Number(rect.getAttribute("x"));
     const y = Number(rect.getAttribute("y"));
     const w = Number(rect.getAttribute("width"));
     const h = Number(rect.getAttribute("height"));
     const score = Number(rect.getAttribute("data-score"));
-    const date = rect.getAttribute("data-date");
-    const rawCount = rect.getAttribute("data-count");
+    const timestamp = start ? startTime + index * 86_400_000 : null;
+    const date = start ? new Date(timestamp).toISOString().slice(0, 10) : rect.getAttribute("data-date");
+    const rawCount = rect.getAttribute("data-count") ?? (start ? "0" : null);
     const count = /^\d+$/.test(rawCount) ? Number(rawCount) : NaN;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(score) || score < 0 || score > 4
         || !(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= width && y + h <= height)) {
@@ -104,7 +109,7 @@ function createLifeBoard(svg, source) {
     return {
       rect, x, y, width: w, height: h, score, date,
       count: Number.isSafeInteger(count) ? count : null,
-      time: Date.parse(date + "T00:00:00Z"),
+      time: timestamp ?? Date.parse(date + "T00:00:00Z"),
     };
   });
   const columns = [...new Set(entries.map((day) => day.x))].sort((a, b) => a - b);
