@@ -470,12 +470,22 @@ button {
   color: var(--heatmap-accent);
   border-top-color: var(--line);
   outline-color: var(--text);
+  /* The canvas reads fill for land and stroke for water during theme transitions. */
+  fill: rgba(220, 220, 220, 0.84);
+  stroke: rgba(25, 25, 25, 0.667);
   transition:
     color var(--theme-duration) ease,
     border-top-color var(--theme-duration) ease,
     outline-color var(--theme-duration) ease,
+    fill var(--theme-duration) ease,
+    stroke var(--theme-duration) ease,
     width 320ms cubic-bezier(0.22, 1, 0.36, 1),
     height 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="light"] .hero-globe {
+  fill: rgba(25, 25, 25, 0.84);
+  stroke: rgba(220, 220, 220, 0.667);
 }
 
 .hero-globe:active {

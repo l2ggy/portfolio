@@ -266,7 +266,7 @@ export const setupInteractiveGlobe = (markers = []) => {
   const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
   const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   let isAnimating = !reducedMotionQuery.matches;
-  const colorTransitionProperties = ["border-top-color", "outline-color", "color"];
+  const colorTransitionProperties = ["border-top-color", "outline-color", "color", "fill", "stroke"];
   let yaw = -0.4;
   let pitch = 0.05;
   let velocity = 0.005;
@@ -277,6 +277,8 @@ export const setupInteractiveGlobe = (markers = []) => {
   let sphere = null;
   let landMask = null;
   let frameBuffer = null;
+  let landColor;
+  let oceanColor;
   let lineColor = "#d9dce1";
   let textColor = "#15191f";
   let accentColor = "#1E3765";
@@ -362,9 +364,14 @@ export const setupInteractiveGlobe = (markers = []) => {
     }
   };
 
+  // The land mask only needs the first channel of each computed sRGB gray.
+  const grayChannel = (color, fallback) => Number(color.match(/^rgba?\((\d+)/)?.[1] ?? fallback);
+
   const updateColors = () => {
     // Read interpolated CSS colors so the canvas follows interrupted theme transitions.
     const styles = getComputedStyle(globe);
+    landColor = grayChannel(styles.fill, 220);
+    oceanColor = grayChannel(styles.stroke, 25);
     lineColor = styles.borderTopColor;
     textColor = styles.outlineColor;
     accentColor = styles.color;
@@ -402,9 +409,10 @@ export const setupInteractiveGlobe = (markers = []) => {
 
         const isLand = landMask.data[maskRows[index] + Math.floor(u)] > 120;
         const pixelIndex = pixelIndices[index] * 4;
-        pixels[pixelIndex] = isLand ? 220 : 25;
-        pixels[pixelIndex + 1] = isLand ? 220 : 25;
-        pixels[pixelIndex + 2] = isLand ? 220 : 25;
+        const shade = isLand ? landColor : oceanColor;
+        pixels[pixelIndex] = shade;
+        pixels[pixelIndex + 1] = shade;
+        pixels[pixelIndex + 2] = shade;
         pixels[pixelIndex + 3] = isLand ? 214 : 170;
       }
 
