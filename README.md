@@ -18,6 +18,7 @@ At runtime, the Worker serves static files through the `ASSETS` binding and expo
 
 - `public/index.html` applies the saved or system theme before the first paint.
 - `public/js/main.js` initializes theme controls, remote stats, visit tracking, and the interactive globe.
+- The globe draws vector coastlines at the display's pixel density. Run `node scripts/build-land.mjs` to regenerate `public/data/land.txt` after changing the Natural Earth source in `public/data/ne_110m_land.geojson`.
 
 ### Backend (`src/worker.js`)
 

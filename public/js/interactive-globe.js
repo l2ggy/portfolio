@@ -1,7 +1,7 @@
 const TAU = Math.PI * 2;
+// Normalize velocity and damping to the original motion at any refresh rate.
 const BASE_FRAME_MS = 1000 / 60;
 const MAX_FRAME_STEPS = 3;
-const LAND_MASK_URL = "/data/land-mask.png";
 const HOME_MARKER = { lat: 43.65, lon: -79.38 };
 const VISITOR_MARKER_COLOR = "#B5744A";
 
@@ -12,40 +12,6 @@ export const fitGlobeScale = (preferred, frameSize, availableHeight, availableWi
   Math.max(1, availableWidth / frameSize),
 );
 
-let landMaskPromise;
-const loadLandMask = () => {
-  if (landMaskPromise) {
-    return landMaskPromise;
-  }
-
-  landMaskPromise = new Promise((resolve) => {
-    const image = new Image();
-    image.decoding = "async";
-    image.onload = () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const context = canvas.getContext("2d", { willReadFrequently: true });
-      if (!context) {
-        resolve(null);
-        return;
-      }
-
-      context.drawImage(image, 0, 0);
-      const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
-      const data = new Uint8Array(canvas.width * canvas.height);
-      for (let source = 0, target = 0; target < data.length; source += 4, target += 1) {
-        data[target] = rgba[source];
-      }
-      resolve({ data, width: canvas.width, height: canvas.height });
-    };
-    image.onerror = () => resolve(null);
-    image.src = LAND_MASK_URL;
-  });
-
-  return landMaskPromise;
-};
-
 const geoToVector = (lat, lon) => {
   const latRad = (lat * Math.PI) / 180;
   const lonRad = (lon * Math.PI) / 180;
@@ -53,10 +19,21 @@ const geoToVector = (lat, lon) => {
   return [cosLat * Math.cos(lonRad), Math.sin(latRad), -cosLat * Math.sin(lonRad)];
 };
 
-export const rotateGlobeVector = ([x, y, z], yaw, pitch) => {
-  const depth = -x * Math.sin(yaw) + z * Math.cos(yaw);
-  return [x * Math.cos(yaw) + z * Math.sin(yaw), y * Math.cos(pitch) - depth * Math.sin(pitch), y * Math.sin(pitch) + depth * Math.cos(pitch)];
+const createRotation = (yaw, pitch) => {
+  const cosYaw = Math.cos(yaw);
+  const sinYaw = Math.sin(yaw);
+  const cosPitch = Math.cos(pitch);
+  const sinPitch = Math.sin(pitch);
+  return ([x, y, z], result = []) => {
+    const depth = -x * sinYaw + z * cosYaw;
+    result[0] = x * cosYaw + z * sinYaw;
+    result[1] = y * cosPitch - depth * sinPitch;
+    result[2] = y * sinPitch + depth * cosPitch;
+    return result;
+  };
 };
+
+export const rotateGlobeVector = (vector, yaw, pitch) => createRotation(yaw, pitch)(vector);
 
 const orbitPoint = (angle, index) => {
   const tilt = (index - 1.5) * 0.63;
@@ -75,16 +52,8 @@ const createMathGeometry = () => ({
   }),
   orbits: Array.from({ length: 5 }, (_, i) => Array.from({ length: 181 }, (_, j) => orbitPoint(j * TAU / 180, i))),
 });
-const renderMathematicalGlobe = (ctx, sphere, yaw, pitch, mode, geometry, color, phase, dpr) => {
+const renderMathematicalGlobe = (ctx, sphere, project, mode, geometry, color, phase, dpr) => {
   const { center, radius } = sphere;
-  const cosYaw = Math.cos(yaw);
-  const sinYaw = Math.sin(yaw);
-  const cosPitch = Math.cos(pitch);
-  const sinPitch = Math.sin(pitch);
-  const project = ([x, y, z]) => {
-    const depth = -x * sinYaw + z * cosYaw;
-    return [x * cosYaw + z * sinYaw, y * cosPitch - depth * sinPitch, y * sinPitch + depth * cosPitch];
-  };
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   ctx.lineWidth = Math.max(0.7, dpr * 0.65);
@@ -98,14 +67,15 @@ const renderMathematicalGlobe = (ctx, sphere, yaw, pitch, mode, geometry, color,
     }
   } else {
     for (const line of geometry[mode]) {
+      let a = project(line[0]);
       for (let i = 1; i < line.length; i += 1) {
-        const a = project(line[i - 1]);
         const b = project(line[i]);
         ctx.globalAlpha = b[2] < 0 ? 0.10 : 0.35 + 0.5 * b[2];
         ctx.beginPath();
         ctx.moveTo(center + a[0] * radius, center - a[1] * radius);
         ctx.lineTo(center + b[0] * radius, center - b[1] * radius);
         ctx.stroke();
+        a = b;
       }
     }
     if (mode === "orbits") {
@@ -121,87 +91,89 @@ const renderMathematicalGlobe = (ctx, sphere, yaw, pitch, mode, geometry, color,
   ctx.globalAlpha = 1;
 };
 
-const buildSphereSamples = (size) => {
-  const center = size * 0.5;
-  const radius = size * 0.44;
-  let count = 0;
+// Meridians converge toward the poles, so fewer longitude steps preserve the same detail.
+export const LAND_SCALE = 32;
+export const longitudeScale = (lat) => Math.max(1, Math.round(LAND_SCALE * Math.cos(lat * Math.PI / 180)));
 
-  for (let y = 0; y < size; y += 1) {
-    const yN = (y + 0.5 - center) / radius;
-    for (let x = 0; x < size; x += 1) {
-      const xN = (x + 0.5 - center) / radius;
-      if ((xN * xN) + (yN * yN) <= 1) {
-        count += 1;
-      }
+export const decodeLand = (text) => text.trim().split(/\r?\n/).map((line) => {
+  let i = 0;
+  const readDelta = () => {
+    let value = line.charCodeAt(i++) - 33;
+    if (value === 93) { // "~" precedes a three-digit base-36 value.
+      value = Number.parseInt(line.slice(i, i + 3), 36);
+      i += 3;
     }
-  }
-
-  const pixelIndices = new Uint32Array(count);
-  const sampleVX = new Float32Array(count);
-  const sampleVY = new Float32Array(count);
-  const sampleVZ = new Float32Array(count);
-  let index = 0;
-
-  for (let y = 0; y < size; y += 1) {
-    const yN = (y + 0.5 - center) / radius;
-    for (let x = 0; x < size; x += 1) {
-      const xN = (x + 0.5 - center) / radius;
-      const radialSq = (xN * xN) + (yN * yN);
-      if (radialSq > 1) {
-        continue;
-      }
-      pixelIndices[index] = (y * size) + x;
-      sampleVX[index] = xN;
-      sampleVY[index] = -yN;
-      sampleVZ[index] = Math.sqrt(1 - radialSq);
-      index += 1;
-    }
-  }
-
-  return {
-    size,
-    center,
-    radius,
-    count,
-    pixelIndices,
-    sampleVX,
-    sampleVY,
-    sampleVZ,
-    maskU: new Float32Array(count),
-    maskRows: new Uint32Array(count),
-    projectionPitch: null,
+    return (value >>> 1) ^ -(value & 1);
   };
+
+  const ring = [];
+  let lat = 0;
+  let lon = 0;
+  while (i < line.length) {
+    lat += readDelta() / LAND_SCALE;
+    const scale = longitudeScale(lat);
+    lon = (Math.round(lon * scale) + readDelta()) / scale;
+    ring.push(geoToVector(lat, lon));
+  }
+  return ring;
+});
+
+const loadLand = async () => {
+  const response = await fetch("/data/land.txt");
+  return response.ok ? decodeLand(await response.text()) : null;
 };
 
-const updateSphereProjection = (sphere, pitch, landMask) => {
-  const cosPitch = Math.cos(-pitch);
-  const sinPitch = Math.sin(-pitch);
-  const widthScale = landMask.width - 1;
-  const heightScale = landMask.height - 1;
+const horizonAngle = (a, b) => {
+  const t = a[2] / (a[2] - b[2]);
+  return Math.atan2(-(a[1] + (b[1] - a[1]) * t), a[0] + (b[0] - a[0]) * t);
+};
 
-  for (let index = 0; index < sphere.count; index += 1) {
-    const y = (sphere.sampleVY[index] * cosPitch) - (sphere.sampleVZ[index] * sinPitch);
-    const z = (sphere.sampleVY[index] * sinPitch) + (sphere.sampleVZ[index] * cosPitch);
-    const lon = Math.atan2(-z, sphere.sampleVX[index]);
-    const lat = Math.asin(clamp(y, -1, 1));
-    sphere.maskU[index] = ((lon + Math.PI) / TAU) * widthScale;
-    sphere.maskRows[index] = Math.floor(((Math.PI / 2 - lat) / Math.PI) * heightScale) * landMask.width;
+const renderLand = (ctx, { center, radius }, project, rings, landColor, oceanColor) => {
+  ctx.save();
+  ctx.translate(center, center);
+  ctx.scale(radius, radius);
+  ctx.beginPath();
+  // Reuse the endpoints of each segment across all coastlines.
+  let a = [0, 0, 0];
+  let b = [0, 0, 0];
+  for (const ring of rings) {
+    let start = 0;
+    while (start < ring.length && project(ring[start], a)[2] < 0) start += 1;
+    if (start === ring.length) continue;
+
+    ctx.moveTo(a[0], -a[1]);
+    let exit;
+    for (let i = 1; i <= ring.length; i += 1) {
+      project(ring[(start + i) % ring.length], b);
+      if (a[2] >= 0 && b[2] < 0) {
+        exit = horizonAngle(a, b);
+      } else if (a[2] < 0 && b[2] >= 0) {
+        // Each coastline fits in one hemisphere. Follow the shorter horizon
+        // arc between crossings, including when the angles straddle ±π.
+        const entry = horizonAngle(a, b);
+        ctx.arc(0, 0, 1, exit, entry, Math.sin(entry - exit) < 0);
+      }
+      if (b[2] >= 0) ctx.lineTo(b[0], -b[1]);
+      [a, b] = [b, a];
+    }
+    ctx.closePath();
   }
 
-  sphere.projectionPitch = pitch;
+  ctx.fillStyle = landColor;
+  ctx.fill("evenodd");
+  // The same path plus a circle fills just the ocean. Add the two
+  // antialiased edges so the page doesn't show through the coast.
+  ctx.moveTo(1, 0);
+  ctx.arc(0, 0, 1, 0, TAU);
+  ctx.globalCompositeOperation = "lighter";
+  ctx.fillStyle = oceanColor;
+  ctx.fill("evenodd");
+  ctx.restore();
 };
 
-const renderMarkers = (ctx, center, radius, yaw, pitch, dpr, markers, homeMarkerColor) => {
-  const cosYaw = Math.cos(yaw);
-  const sinYaw = Math.sin(yaw);
-  const cosPitch = Math.cos(pitch);
-  const sinPitch = Math.sin(pitch);
-
+const renderMarkers = (ctx, { center, radius }, project, dpr, markers, homeMarkerColor) => {
   markers.forEach((marker) => {
-    const [vectorX, vectorY, vectorZ] = marker.vector;
-    const rotatedX = (vectorX * cosYaw) + (vectorZ * sinYaw);
-    const rotatedY = (vectorY * cosPitch) - ((-vectorX * sinYaw + vectorZ * cosYaw) * sinPitch);
-    const rotatedZ = (vectorY * sinPitch) + ((-vectorX * sinYaw + vectorZ * cosYaw) * cosPitch);
+    const [rotatedX, rotatedY, rotatedZ] = project(marker.vector);
     if (rotatedZ <= 0) {
       return;
     }
@@ -237,7 +209,7 @@ const renderMarkers = (ctx, center, radius, yaw, pitch, dpr, markers, homeMarker
   });
 };
 
-export const setupInteractiveGlobe = (markers = []) => {
+export const setupInteractiveGlobe = () => {
   const globe = document.querySelector("#hero-globe");
   if (!globe) {
     return;
@@ -250,20 +222,14 @@ export const setupInteractiveGlobe = (markers = []) => {
     return;
   }
 
-  const safeMarkers = markers.filter(
-    (marker) => Number.isFinite(marker?.lat) && Number.isFinite(marker?.lon),
-  );
-  const renderableMarkers = [...safeMarkers, { ...HOME_MARKER, isHome: true }].map((marker) => ({
-    ...marker,
-    vector: geoToVector(marker.lat, marker.lon),
-  }));
+  const home = { isHome: true, vector: geoToVector(HOME_MARKER.lat, HOME_MARKER.lon) };
+  let renderableMarkers = [home];
   const ctx = globe.getContext("2d", { alpha: true });
   if (!ctx) {
     return;
   }
 
   const mobileLayoutQuery = window.matchMedia("(max-width: 700px)");
-  const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
   const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   let isAnimating = !reducedMotionQuery.matches;
   const colorTransitionProperties = ["border-top-color", "outline-color", "color", "fill", "stroke"];
@@ -273,19 +239,16 @@ export const setupInteractiveGlobe = (markers = []) => {
   let pointerId = null;
   let previousX = 0;
   let previousY = 0;
-  let dpr = 1;
+  let cssSize = 0;
   let sphere = null;
-  let landMask = null;
-  let frameBuffer = null;
+  let land = null;
   let landColor;
   let oceanColor;
   let lineColor = "#d9dce1";
   let textColor = "#15191f";
   let accentColor = "#1E3765";
   let isZoomed = !mobileLayoutQuery.matches;
-  let isInteracting = false;
   let isVisible = false;
-  let settleTimer = null;
   let frameId = null;
   let resizeFrameId = null;
   let lastFrameTime = 0;
@@ -299,10 +262,9 @@ export const setupInteractiveGlobe = (markers = []) => {
   let mathGeometry = null;
   let currentPhase = 0;
 
-  const getZoomScale = () => {
+  const getZoomScale = (frameRect) => {
     const raw = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--globe-zoom-scale"));
     const preferred = Number.isFinite(raw) && raw > 1 ? raw : 1.85;
-    const frameRect = globeFrame.getBoundingClientRect();
     const layoutRect = lowerLayout.getBoundingClientRect();
     const frameSize = frameRect.width || 1;
     const reservedHeight = mobileLayoutQuery.matches
@@ -325,99 +287,41 @@ export const setupInteractiveGlobe = (markers = []) => {
     );
   };
 
-  const applyGlobeScale = (scale) => {
-    const frameSize = globeWrap.clientWidth || globeFrame.clientWidth || 248;
-    const offset = mobileLayoutQuery.matches && isZoomed
-      ? Math.max(0, scale - 1) * frameSize
-      : 0;
-    globeWrap.style.setProperty("--globe-zoom-offset", `${offset}px`);
-    globeWrap.classList.toggle("is-zoomed", isZoomed);
-    globe.style.setProperty("--globe-scale", `${scale}`);
-  };
-
-  const getRenderDpr = () => {
-    const nativeDpr = Math.max(1, window.devicePixelRatio || 1);
-    const idleCap = isZoomed
-      ? (coarsePointerQuery.matches ? 2.4 : 3.2)
-      : (coarsePointerQuery.matches ? 1.6 : 2.2);
-    const activeCap = isZoomed
-      ? (coarsePointerQuery.matches ? 1.6 : 2.2)
-      : (coarsePointerQuery.matches ? 1.35 : 1.7);
-    return Math.min(nativeDpr, isAnimating || isInteracting ? activeCap : idleCap);
-  };
-
-  const updateSize = (scale = 1) => {
-    dpr = getRenderDpr();
-    const baseSize = globeFrame.clientWidth || 248;
-    const cssSize = Math.max(140, Math.round(baseSize * scale));
-    const pixelSize = Math.round(cssSize * dpr);
-    if (sphere?.size === pixelSize && frameBuffer) {
-      return;
-    }
-
-    globe.width = pixelSize;
-    globe.height = pixelSize;
-    sphere = buildSphereSamples(pixelSize);
-    frameBuffer = ctx.createImageData(pixelSize, pixelSize);
-    if (landMask) {
-      updateSphereProjection(sphere, pitch, landMask);
-    }
-  };
-
-  // The land mask only needs the first channel of each computed sRGB gray.
-  const grayChannel = (color, fallback) => Number(color.match(/^rgba?\((\d+)/)?.[1] ?? fallback);
-
   const updateColors = () => {
     // Read interpolated CSS colors so the canvas follows interrupted theme transitions.
     const styles = getComputedStyle(globe);
-    landColor = grayChannel(styles.fill, 220);
-    oceanColor = grayChannel(styles.stroke, 25);
+    landColor = styles.fill;
+    oceanColor = styles.stroke;
     lineColor = styles.borderTopColor;
     textColor = styles.outlineColor;
     accentColor = styles.color;
   };
 
   const draw = () => {
-    if (!sphere) {
-      return;
+    if (!cssSize) return;
+
+    // A display change can alter pixel density without resizing the layout.
+    const dpr = window.devicePixelRatio || 1;
+    const size = Math.max(1, Math.round(cssSize * dpr));
+    if (sphere?.size !== size) {
+      globe.width = size;
+      globe.height = size;
+      sphere = { size, center: size / 2, radius: size * 0.44 };
     }
 
     yaw = ((yaw + Math.PI) % TAU + TAU) % TAU - Math.PI;
-    const { size, center, radius, count, pixelIndices, maskU, maskRows } = sphere;
+    const { center, radius } = sphere;
+    const project = createRotation(yaw, pitch);
     ctx.clearRect(0, 0, size, size);
 
     if (mode !== "earth") {
-      renderMathematicalGlobe(ctx, sphere, yaw, pitch, mode, mathGeometry, textColor, currentPhase, dpr);
+      renderMathematicalGlobe(ctx, sphere, project, mode, mathGeometry, textColor, currentPhase, dpr);
       return;
     }
 
-    if (landMask && frameBuffer) {
-      if (sphere.projectionPitch !== pitch) {
-        updateSphereProjection(sphere, pitch, landMask);
-      }
-
-      const pixels = frameBuffer.data;
-      const widthScale = landMask.width - 1;
-      const yawOffset = (-yaw / TAU) * widthScale;
-      for (let index = 0; index < count; index += 1) {
-        let u = maskU[index] + yawOffset;
-        if (u < 0) {
-          u += widthScale;
-        } else if (u > widthScale) {
-          u -= widthScale;
-        }
-
-        const isLand = landMask.data[maskRows[index] + Math.floor(u)] > 120;
-        const pixelIndex = pixelIndices[index] * 4;
-        const shade = isLand ? landColor : oceanColor;
-        pixels[pixelIndex] = shade;
-        pixels[pixelIndex + 1] = shade;
-        pixels[pixelIndex + 2] = shade;
-        pixels[pixelIndex + 3] = isLand ? 214 : 170;
-      }
-
-      ctx.putImageData(frameBuffer, 0, 0);
-      renderMarkers(ctx, center, radius, yaw, pitch, dpr, renderableMarkers, accentColor);
+    if (land) {
+      renderLand(ctx, sphere, project, land, landColor, oceanColor);
+      renderMarkers(ctx, sphere, project, dpr, renderableMarkers, accentColor);
     } else {
       ctx.beginPath();
       ctx.arc(center, center, radius, 0, TAU);
@@ -436,20 +340,24 @@ export const setupInteractiveGlobe = (markers = []) => {
     ctx.globalAlpha = 1;
   };
 
-  const refreshRenderScale = (scale) => {
-    updateSize(scale);
-    draw();
-  };
+  const sizeGlobe = (animate = false) => {
+    const frame = globeFrame.getBoundingClientRect();
+    const scale = isZoomed ? getZoomScale(frame) : 1;
+    const offset = mobileLayoutQuery.matches ? (scale - 1) * frame.width : 0;
+    globeWrap.style.setProperty("--globe-zoom-offset", `${offset}px`);
+    globeWrap.classList.toggle("is-zoomed", isZoomed);
+    globe.style.setProperty("--globe-scale", String(scale));
 
-  const scheduleIdleQuality = (scale, delay = 140) => {
-    if (settleTimer) {
-      window.clearTimeout(settleTimer);
+    for (const transition of globeFrame.getAnimations({ subtree: true })) {
+      // Keep the larger buffer throughout a tap-to-shrink transition.
+      if (animate && !isZoomed && transition.transitionProperty === "width") return;
+      if (!animate && ["width", "height", "margin-bottom"].includes(transition.transitionProperty)) {
+        transition.finish();
+      }
     }
-    settleTimer = window.setTimeout(() => {
-      isInteracting = false;
-      refreshRenderScale(scale);
-      settleTimer = null;
-    }, delay);
+
+    cssSize = frame.width * scale;
+    draw();
   };
 
   const stopAnimation = () => {
@@ -502,13 +410,6 @@ export const setupInteractiveGlobe = (markers = []) => {
     pointerStartY = event.clientY;
     pointerMoved = false;
     velocity = 0;
-    isInteracting = true;
-    if (settleTimer) {
-      window.clearTimeout(settleTimer);
-      settleTimer = null;
-    }
-    scheduleFrame();
-    refreshRenderScale(isZoomed ? getZoomScale() : 1);
     document.body.classList.add("is-globe-dragging");
     globe.setPointerCapture(event.pointerId);
   };
@@ -544,13 +445,8 @@ export const setupInteractiveGlobe = (markers = []) => {
     if (globe.hasPointerCapture(event.pointerId)) globe.releasePointerCapture(event.pointerId);
     if (event.type === "pointerup" && !pointerMoved && mobileLayoutQuery.matches) {
       isZoomed = !isZoomed;
-      const nextScale = isZoomed ? getZoomScale() : 1;
-      applyGlobeScale(nextScale);
-      refreshRenderScale(nextScale);
-      scheduleIdleQuality(nextScale, 360);
-      return;
+      sizeGlobe(true);
     }
-    scheduleIdleQuality(isZoomed ? getZoomScale() : 1);
   };
 
   const selectMode = (nextMode) => {
@@ -563,12 +459,10 @@ export const setupInteractiveGlobe = (markers = []) => {
   globe.tabIndex = 0;
   selectMode("earth");
 
-  const start = () => {
-    const initialScale = isZoomed ? getZoomScale() : 1;
-    applyGlobeScale(initialScale);
+  loadLand().catch(() => null).then((rings) => {
+    land = rings;
     updateColors();
-    updateSize(initialScale);
-    draw();
+    sizeGlobe();
 
     if ("IntersectionObserver" in window) {
       new IntersectionObserver(([entry]) => {
@@ -583,14 +477,9 @@ export const setupInteractiveGlobe = (markers = []) => {
       isVisible = true;
       scheduleFrame();
     }
-  };
-
-  loadLandMask().then((mask) => {
-    landMask = mask;
-    start();
   });
 
-  window.addEventListener("resize", () => {
+  const resize = () => {
     if (resizeFrameId !== null) {
       return;
     }
@@ -599,15 +488,18 @@ export const setupInteractiveGlobe = (markers = []) => {
       if (!mobileLayoutQuery.matches) {
         isZoomed = true;
       }
-      const nextScale = isZoomed ? getZoomScale() : 1;
-      applyGlobeScale(nextScale);
-      // Responsive layout changes must fit immediately; only tap-to-zoom should animate size.
-      for (const animation of globeFrame.getAnimations({ subtree: true })) {
-        if (["width", "height", "margin-bottom"].includes(animation.transitionProperty)) animation.finish();
-      }
-      refreshRenderScale(nextScale);
+      sizeGlobe();
     });
-  });
+  };
+  window.addEventListener("resize", resize);
+  const watchPixelRatio = () => {
+    window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
+      watchPixelRatio();
+      if (frameId === null) draw();
+    }, { once: true });
+  };
+  watchPixelRatio();
+
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       stopAnimation();
@@ -619,7 +511,7 @@ export const setupInteractiveGlobe = (markers = []) => {
     isAnimating = !reducedMotionQuery.matches;
     if (isAnimating) scheduleFrame();
     else stopAnimation();
-    refreshRenderScale(isZoomed ? getZoomScale() : 1);
+    draw();
   });
   new MutationObserver(() => {
     updateColors();
@@ -636,7 +528,8 @@ export const setupInteractiveGlobe = (markers = []) => {
       scheduleFrame();
     }
   });
-  const finishColorTransition = (event) => {
+  const finishTransition = (event) => {
+    if (event.propertyName === "width" && !isZoomed && event.type === "transitionend") sizeGlobe();
     if (!colorTransitionProperties.includes(event.propertyName)) {
       return;
     }
@@ -646,8 +539,8 @@ export const setupInteractiveGlobe = (markers = []) => {
       draw();
     }
   };
-  globe.addEventListener("transitionend", finishColorTransition);
-  globe.addEventListener("transitioncancel", finishColorTransition);
+  globe.addEventListener("transitionend", finishTransition);
+  globe.addEventListener("transitioncancel", finishTransition);
   window.setTimeout(() => {
     isBootstrappingColors = false;
     updateColors();
@@ -682,4 +575,12 @@ export const setupInteractiveGlobe = (markers = []) => {
     pitch = clamp(pitch, -1.3, 1.3);
     draw();
   });
+
+  return (markers) => {
+    renderableMarkers = markers
+      .filter((marker) => Number.isFinite(marker?.lat) && Number.isFinite(marker?.lon))
+      .map(({ lat, lon, count }) => ({ vector: geoToVector(lat, lon), count }));
+    renderableMarkers.push(home);
+    draw();
+  };
 };

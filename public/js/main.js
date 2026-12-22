@@ -1,5 +1,5 @@
 import { splitHeroNameLetters } from "./hero-name.js";
-import { setupInteractiveGlobe } from "./interactive-globe.js?v=20261204";
+import { setupInteractiveGlobe } from "./interactive-globe.js?v=20261222-coastlines";
 import { setupDetails } from "./easter-eggs/details.js?v=20260904";
 import { setupStatsEggs } from "./easter-eggs/stats.js?v=20261222-calendar";
 import setupFooterRunner from "./easter-eggs/footer-runner.js?v=20261010";
@@ -65,6 +65,7 @@ document.addEventListener("DOMContentLoaded", () => {
   splitHeroNameLetters();
   initEntryInteractions(setColorScheme);
   initMobileGlobePlacement();
+  const setGlobeMarkers = setupInteractiveGlobe();
   setupDetails();
   const pulse = setupStatsEggs({ pulse: !activity && !ideaPreview, refreshContributions: !hostedComparison });
   if (!hostedComparison) setupStats({ onTypingActivity: pulse?.setTypingActivity });
@@ -79,8 +80,8 @@ document.addEventListener("DOMContentLoaded", () => {
   } else if (ideaPreview) {
     import("../previews/ideas.js?v=20261010-3").then(({ default: setupPreview }) => setupPreview());
   }
-  visitStatsPromise.then(updateVisitCount);
   visitStatsPromise.then((visitStats) => {
-    setupInteractiveGlobe(visitStats?.locations || []);
+    updateVisitCount(visitStats);
+    if (visitStats) setGlobeMarkers?.(visitStats.locations);
   });
 });
