@@ -18,7 +18,7 @@ At runtime, the Worker serves static files through the `ASSETS` binding and expo
 
 - `public/index.html` applies the saved or system theme before the first paint.
 - `public/js/main.js` initializes theme controls, remote stats, visit tracking, and the interactive globe.
-- The globe draws vector coastlines at the display's pixel density. Run `node scripts/build-land.mjs` to regenerate `public/data/land.txt` after changing the Natural Earth source in `public/data/ne_110m_land.geojson`.
+- The globe uses [Natural Earth land](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/) and [lakes](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-lakes/) at 1:10 million scale. Run `node scripts/build-land.mjs` to regenerate `public/data/earth/` from the pinned public-domain GeoJSON. Only the small world map is needed on load. Zooming adds more detailed coastlines, then regional sections of the original geometry.
 
 ### Backend (`src/worker.js`)
 

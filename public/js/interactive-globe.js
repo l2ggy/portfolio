@@ -1,3 +1,5 @@
+import { geoToVector, loadLand } from "./globe-land.js";
+
 const TAU = Math.PI * 2;
 // Normalize velocity and damping to the original motion at any refresh rate.
 const BASE_FRAME_MS = 1000 / 60;
@@ -39,13 +41,6 @@ export const globeSurface = (cssSize, pixelRatio, viewport, rect) => {
     width: horizontal.length, height: vertical.length,
     x: horizontal.offset, y: vertical.offset,
   };
-};
-
-const geoToVector = (lat, lon) => {
-  const latRad = (lat * Math.PI) / 180;
-  const lonRad = (lon * Math.PI) / 180;
-  const cosLat = Math.cos(latRad);
-  return [cosLat * Math.cos(lonRad), Math.sin(latRad), -cosLat * Math.sin(lonRad)];
 };
 
 const createRotation = (yaw, pitch) => {
@@ -132,38 +127,6 @@ const renderMathematicalGlobe = (ctx, sphere, project, mode, geometry, color, ph
   ctx.globalAlpha = 1;
 };
 
-// Meridians converge toward the poles, so fewer longitude steps preserve the same detail.
-export const LAND_SCALE = 32;
-export const longitudeScale = (lat) => Math.max(1, Math.round(LAND_SCALE * Math.cos(lat * Math.PI / 180)));
-
-export const decodeLand = (text) => text.trim().split(/\r?\n/).map((line) => {
-  let i = 0;
-  const readDelta = () => {
-    let value = line.charCodeAt(i++) - 33;
-    if (value === 93) { // "~" precedes a three-digit base-36 value.
-      value = Number.parseInt(line.slice(i, i + 3), 36);
-      i += 3;
-    }
-    return (value >>> 1) ^ -(value & 1);
-  };
-
-  const ring = [];
-  let lat = 0;
-  let lon = 0;
-  while (i < line.length) {
-    lat += readDelta() / LAND_SCALE;
-    const scale = longitudeScale(lat);
-    lon = (Math.round(lon * scale) + readDelta()) / scale;
-    ring.push(geoToVector(lat, lon));
-  }
-  return ring;
-});
-
-const loadLand = async () => {
-  const response = await fetch("/data/land.txt");
-  return response.ok ? decodeLand(await response.text()) : null;
-};
-
 const horizonAngle = (a, b) => {
   const t = a[2] / (a[2] - b[2]);
   return Math.atan2(-(a[1] + (b[1] - a[1]) * t), a[0] + (b[0] - a[0]) * t);
@@ -216,9 +179,10 @@ const renderLand = (ctx, { cx, cy, radius, size, width, height }, project, rings
       edge = side;
       [a, b] = [b, a];
     }
-    ctx.closePath();
   }
 
+  // Filling implicitly closes every ring. Explicit closePath calls would
+  // repeatedly recalculate bounds for the growing coastline path.
   ctx.fillStyle = landColor;
   ctx.fill("evenodd");
   // The same path plus a circle fills just the ocean. Add the two
@@ -400,7 +364,7 @@ export const setupInteractiveGlobe = () => {
     }
 
     if (land) {
-      renderLand(ctx, sphere, project, land, landColor, oceanColor);
+      renderLand(ctx, sphere, project, land(sphere, project), landColor, oceanColor);
       renderMarkers(ctx, sphere, project, renderableMarkers, accentColor);
     } else {
       ctx.beginPath();
@@ -556,8 +520,8 @@ export const setupInteractiveGlobe = () => {
     scheduleFrame();
   };
 
-  loadLand().catch(() => null).then((rings) => {
-    land = rings;
+  loadLand(requestPaint).catch(() => null).then((map) => {
+    land = map;
     updateColors();
     sizeGlobe();
     updateSurface();

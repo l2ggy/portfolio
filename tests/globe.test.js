@@ -3,27 +3,128 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { decodeLand, fitGlobeScale, globeSurface, rotateGlobeVector, setupInteractiveGlobe } from "../public/js/interactive-globe.js";
+import { decodeLand, geoToVector, loadLand, refineLand } from "../public/js/globe-land.js";
+import { fitGlobeScale, globeSurface, rotateGlobeVector, setupInteractiveGlobe } from "../public/js/interactive-globe.js";
 
-const land = await readFile(new URL("../public/data/land.txt", import.meta.url), "utf8");
+const readMap = id => readFile(new URL(`../public/data/earth/${id}.bin`, import.meta.url));
+const land = await readMap("world");
 
-test("every coastline stays within a quarter pixel of the source on a 1200px globe", async () => {
-  const source = await readFile(new URL("../public/data/ne_110m_land.geojson", import.meta.url), "utf8");
-  const rings = JSON.parse(source).features.flatMap(({ geometry }) => geometry.coordinates);
-  const decoded = decodeLand(land);
-  assert.equal(decoded.length, rings.length);
-  rings.forEach((ring, i) => {
-    const points = ring.slice(1).filter(([, lat]) => lat !== -90);
-    assert.equal(decoded[i].length, points.length);
-    points.forEach(([lon, lat], j) => {
-      const a = lat * Math.PI / 180;
-      const b = lon * Math.PI / 180;
-      const [x, y, z] = decoded[i][j];
-      // Rotation preserves this distance and projection can only reduce it.
-      const error = Math.hypot(x - Math.cos(a) * Math.cos(b), y - Math.sin(a), z + Math.cos(a) * Math.sin(b));
-      assert.ok(error * 600 < 0.25, `ring ${i}, point ${j}`);
-    });
+// Intersect a parallel with the actual decoded rings. Each crossing toggles
+// the fill, so islands inside lakes must toggle the land back on.
+const containsLand = (rings, lat, lon) => {
+  const y = Math.sin(lat * Math.PI / 180);
+  const longitude = ([x, , z]) => Math.atan2(-z, x) * 180 / Math.PI;
+  let land = false;
+  for (const ring of rings) {
+    let a = ring.at(-1);
+    for (const b of ring) {
+      if ((a[1] > y) !== (b[1] > y)) {
+        const t = (y - a[1]) / (b[1] - a[1]);
+        if (longitude(a) * (1 - t) + longitude(b) * t > lon) land = !land;
+      }
+      a = b;
+    }
+  }
+  return land;
+};
+
+const checkLakes = (rings) => {
+  for (const [name, lat, lon] of [
+    ["Superior", 47.7, -88], ["Michigan", 43.5, -87], ["Huron", 44.6, -82.4],
+    ["Erie", 42.2, -81.2], ["Ontario", 43.65, -77.8], ["Victoria", -1, 33],
+    ["Caspian Sea", 42, 51],
+  ]) assert.equal(containsLand(rings, lat, lon), false, name);
+  assert.equal(containsLand(rings, 43.4, -80.5), true, "southern Ontario");
+  assert.equal(containsLand(rings, 44.5, -84.6), true, "Michigan");
+};
+
+test("the small map includes all five Great Lakes and fits the old compressed byte budget", () => {
+  assert.ok(land.length < 8401);
+  checkLakes(decodeLand(land).rings);
+});
+
+test("regional detail replaces each overview vertex exactly once and restores islands in lakes", async () => {
+  const { rings, regions } = decodeLand(await readMap("zoom"));
+  checkLakes(rings);
+  const tiles = [];
+  for (const { id, blocks } of regions) {
+    const bytes = await readMap(id);
+    assert.equal(bytes.length, blocks.at(-1).end);
+    for (const { start, end } of blocks) tiles.push(decodeLand(bytes.subarray(start, end), true));
+  }
+  const spans = tiles.flatMap(tile => tile.spans).sort((a, b) => a.start - b.start);
+  let index = 0;
+  for (const span of spans) {
+    assert.equal(span.start, index);
+    index += span.count;
+  }
+  assert.equal(index, rings.reduce((n, ring) => n + ring.length, 0));
+  const detail = refineLand(rings, tiles);
+  checkLakes(detail);
+  assert.ok(containsLand(detail, 45.8, -82.2), "Manitoulin Island");
+  assert.ok(!containsLand(detail, 0, 0), "no placeholder island in the Atlantic");
+});
+
+test("only magnification loads detail and missing regions keep the overview usable", async (t) => {
+  const zoom = await readMap("zoom");
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requests.push(url);
+    if (url.endsWith("/world.bin")) return new Response(land);
+    if (url.endsWith("/zoom.bin")) return new Response(zoom);
+    return new Response(null, { status: 404 });
   });
+  let paints = 0;
+  const map = await loadLand(() => paints++);
+  const project = point => rotateGlobeVector(point, -0.4, 0.05);
+  const [x, y] = project(geoToVector(43.65, -79.38));
+  const scene = radius => ({ radius, width: 800, height: 800, cx: 400 - x * radius, cy: 400 + y * radius });
+  const world = map(scene(360), project);
+  assert.equal(requests.length, 1);
+  assert.equal(map(scene(1800), project), world);
+  await setImmediate();
+  assert.equal(paints, 1);
+  const overview = map(scene(1800), project);
+  assert.ok(overview.length > world.length);
+  assert.equal(requests.length, 2);
+  assert.equal(map(scene(50000), project), overview);
+  await setImmediate();
+  assert.equal(map(scene(50000), project), overview);
+  assert.ok(requests.length > 2 && requests.length < 12);
+  assert.equal(new Set(requests).size, requests.length);
+  assert.equal(map(scene(360), project), world);
+});
+
+test("deep zoom only refines the visible area and revisiting it reuses the downloads", async (t) => {
+  const requests = new Map();
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const id = url.split("/").at(-1).split(".")[0];
+    assert.ok(!requests.has(id));
+    const bytes = readMap(id);
+    requests.set(id, bytes);
+    return new Response(await bytes);
+  });
+  const settle = async () => {
+    await Promise.all(requests.values());
+    await setImmediate();
+  };
+  const map = await loadLand(() => {});
+  const project = point => rotateGlobeVector(point, -0.4, 0.05);
+  const [x, y] = project(geoToVector(45.8, -82.2));
+  const radius = 50000;
+  const scene = { radius, width: 800, height: 800, cx: 400 - x * radius, cy: 400 + y * radius };
+  map(scene, project);
+  await settle();
+  const overview = map(scene, project);
+  await settle();
+  const detail = map(scene, project);
+  assert.ok(detail.length > overview.length && detail.length < 3000);
+  assert.ok(containsLand(detail, 45.8, -82.2));
+  assert.equal(map(scene, project), detail);
+  const count = requests.size;
+  map({ radius: 300 }, project);
+  assert.equal(map(scene, project).length, detail.length);
+  assert.equal(requests.size, count);
 });
 
 test("globe zoom fits both the available height and width", () => {
@@ -73,8 +174,8 @@ test("mathematical globe rotation preserves the sphere", () => {
 
 const mountGlobe = async (t, viewport = {}) => {
   t.mock.method(globalThis, "fetch", async (url) => {
-    assert.equal(url, "/data/land.txt");
-    return new Response(land);
+    if (url === "/data/earth/world.bin") return new Response(land);
+    return new Response(null, { status: 404 });
   });
   const events = new Map();
   const attributes = new Map();
