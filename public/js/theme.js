@@ -46,7 +46,8 @@ export const setupTheme = () => {
   const themeToggle = document.querySelector("#theme-toggle");
   const root = document.documentElement;
   const systemThemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-  let overrideTheme = readPreference(storedThemeKey);
+  const saved = readPreference(storedThemeKey);
+  let overrideTheme = saved === "dark" || saved === "light" ? saved : null;
   let burgundyEnabled = readPreference(storedBurgundyKey) === "true";
   let nameClicks = 0;
 
@@ -77,7 +78,6 @@ export const setupTheme = () => {
       return;
     }
 
-    themeToggle.classList.toggle("is-dark", theme === "dark");
     const nextTheme = theme === "dark" ? "light" : "dark";
     themeToggle.setAttribute("aria-label", `Switch to ${nextTheme} mode`);
     themeToggle.setAttribute("title", `Switch to ${nextTheme} mode`);

@@ -1,7 +1,30 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { initEntryInteractions, setupTheme } from "../public/js/theme.js";
+
+test("the theme is applied before CSS or modules load", () => {
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const head = html.slice(0, html.indexOf('<link rel="stylesheet"'));
+  const script = head.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const initial = (dark, storage) => {
+    const dataset = {};
+    runInNewContext(script, {
+      document: { documentElement: { dataset } },
+      matchMedia: () => ({ matches: dark }),
+      localStorage: storage,
+    });
+    return dataset;
+  };
+  const blocked = { getItem() { throw new Error("Storage blocked"); } };
+  assert.deepEqual(initial(false, blocked), { theme: "light" });
+  assert.deepEqual(initial(true, blocked), { theme: "dark" });
+  const saved = { "portfolio-theme-override": "dark", "portfolio-burgundy": "true" };
+  assert.deepEqual(initial(false, { getItem: key => saved[key] }), { theme: "dark", colorScheme: "burgundy" });
+  assert.deepEqual(initial(false, { getItem: () => "invalid" }), { theme: "light" });
+});
 
 function visit() {
   const root = { dataset: {}, classList: { add() {} } };

@@ -4,8 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { readActivity, refreshActivity } from "../src/activity.js";
 import { readLeetCode, refreshLeetCode } from "../src/leetcode.js";
+import { readMonkeytype, refreshMonkeytype } from "../src/monkeytype.js";
 
-const migrations = ["0003_activity_snapshots.sql", "0004_leetcode_snapshot.sql"];
+const migrations = ["0003_activity_snapshots.sql", "0004_leetcode_snapshot.sql", "0005_monkeytype_snapshot.sql"];
 const seconds = (when) => Date.parse(when) / 1_000;
 
 function database(t) {
@@ -81,6 +82,43 @@ test("LeetCode uses one daily request for the rolling calendar and stats, even o
   counts.pop();
   await assert.rejects(refreshLeetCode(env, { now: new Date("2027-01-04T09:00:00Z") }), /invalid profile/);
   assert.deepEqual(await readLeetCode(env), first);
+});
+
+test("Monkeytype serves the saved profile and activity while the next refresh is pending", async (t) => {
+  const { DB } = database(t);
+  const env = { DB };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 1) });
+  const testActivity = { testsByDays: [0, 1], lastDay: Date.now() };
+  const profile = (completedTests) => Response.json({
+    data: { typingStats: { completedTests, timeTyping: 30 }, testActivity },
+  });
+  const pending = Promise.withResolvers();
+  const fetch = t.mock.method(globalThis, "fetch", () => pending.promise);
+  fetch.mock.mockImplementationOnce(() => profile(1));
+  const background = [];
+  const ctx = { waitUntil: (promise) => background.push(promise) };
+  const first = await readMonkeytype(env, "laggy", ctx);
+  assert.deepEqual(first.testActivity, testActivity);
+  assert.deepEqual(await readMonkeytype(env, "Laggy", ctx), first);
+  assert.equal(fetch.mock.callCount(), 1);
+
+  t.mock.timers.tick(15 * 60_000);
+  assert.deepEqual(await readMonkeytype(env, "laggy", ctx), first);
+  assert.equal(background.length, 1);
+  pending.resolve(profile(2));
+  await Promise.all(background);
+  const latest = await readMonkeytype(env, "laggy", ctx);
+  assert.equal(latest.completedTests, 2);
+
+  fetch.mock.mockImplementation(() => Response.json({ data: {} }));
+  await assert.rejects(refreshMonkeytype(env), /invalid typing stats/);
+  fetch.mock.mockImplementation(() => new Response(null, { status: 503 }));
+  await assert.rejects(refreshMonkeytype(env), /Monkeytype request failed/);
+  assert.deepEqual(await readMonkeytype(env, "laggy", ctx), latest);
+
+  fetch.mock.mockImplementation(() => profile(99));
+  assert.equal((await readMonkeytype(env, "another-player", ctx)).completedTests, 99);
+  assert.deepEqual(await readMonkeytype(env, "laggy", ctx), latest);
 });
 
 test("the feed uses matching profiles case-insensitively and omits stale identities", async (t) => {

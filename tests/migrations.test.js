@@ -17,9 +17,6 @@ const createD1 = (db) => ({
         values = nextValues;
         return this;
       },
-      async run() {
-        return statement.run(...values);
-      },
       all() {
         return statement.all(...values).map((row) => ({ ...row }));
       },
@@ -76,7 +73,7 @@ test("visit aggregates seed existing rows and track future raw inserts", () => {
   }
 });
 
-test("a completed visit write is immediately visible through uncached visit stats", async () => {
+test("visit POST includes the new visit and matches the uncached GET without a second write", async () => {
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(migration("0001_visits.sql"));
@@ -99,14 +96,15 @@ test("a completed visit write is immediately visible through uncached visit stat
       { DB },
     );
 
-    assert.deepEqual(await visitResponse.json(), { ok: true });
-    assert.equal(visitResponse.headers.get("cache-control"), "no-store");
-    assert.equal(statsResponse.headers.get("cache-control"), "no-store");
-    assert.deepEqual(await statsResponse.json(), {
+    const stats = {
       totalVisits: 1,
       uniqueVisitors: 1,
       locations: [{ lat: 43.65, lon: -79.38, count: 1 }],
-    });
+    };
+    assert.deepEqual(await visitResponse.json(), { ok: true, ...stats });
+    assert.deepEqual(await statsResponse.json(), stats);
+    assert.equal(visitResponse.headers.get("cache-control"), "no-store");
+    assert.equal(statsResponse.headers.get("cache-control"), "no-store");
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM visits").get().count, 1);
   } finally {
     db.close();

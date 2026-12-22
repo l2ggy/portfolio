@@ -1,4 +1,4 @@
-import { setupActivityPulse } from "../activity-pulse.js?v=20261201-pulse-leetcode";
+import { setupActivityPulse } from "../activity-pulse.js?v=20261222";
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -30,77 +30,103 @@ export function ghostPosition(elapsedMs, pace, length) {
   return Math.min(length, Math.max(0, Math.floor(elapsedMs / 60_000 * pace * 5)));
 }
 
-export function createLifeBoard(source) {
-  const parsed = new DOMParser().parseFromString(source, "image/svg+xml");
-  const root = parsed.documentElement;
-  const width = Number(root.getAttribute("width"));
-  const height = Number(root.getAttribute("height"));
-  const entries = [...root.querySelectorAll("rect[data-date][data-score]")].map((rect) => ({
-    x: Number(rect.getAttribute("x")), y: Number(rect.getAttribute("y")),
-    width: Number(rect.getAttribute("width")), height: Number(rect.getAttribute("height")),
-    score: Number(rect.getAttribute("data-score")),
-    date: rect.getAttribute("data-date"),
-    count: rect.getAttribute("data-count"),
-  }));
-  if (root.localName !== "svg" || parsed.querySelector("parsererror")
-      || !Number.isFinite(width) || width <= 0 || width > 2048
-      || !Number.isFinite(height) || height <= 0 || height > 512
-      || entries.length < 300 || entries.length > 378
-      || entries.some(({ date, count, ...rect }) => !/^\d{4}-\d{2}-\d{2}$/.test(date)
-        || !Object.values(rect).every(Number.isFinite)
-        || rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0
-        || rect.x + rect.width > width || rect.y + rect.height > height
-        || !Number.isInteger(rect.score) || rect.score < 0 || rect.score > 4)) {
-    throw new Error("Invalid contribution graph");
+function setAttribute(node, key, value) {
+  const next = value === null ? null : String(value);
+  if (node.getAttribute(key) === next) return;
+  if (next === null) node.removeAttribute(key);
+  else node.setAttribute(key, next);
+}
+
+// The bundled chart is row-first and GitHub's is column-first. Match cells by position.
+function updateChart(svg, root, days, width, height) {
+  setAttribute(svg, "width", width);
+  setAttribute(svg, "height", height);
+  setAttribute(svg, "viewBox", `0 0 ${width} ${height}`);
+  const existing = new Map();
+  for (const rect of svg.querySelectorAll("rect")) {
+    existing.set(`${rect.getAttribute("x")},${rect.getAttribute("y")}`, rect);
   }
-  const columns = [...new Set(entries.map((rect) => rect.x))].sort((a, b) => a - b);
-  const rows = [...new Set(entries.map((rect) => rect.y))].sort((a, b) => a - b);
-  if (columns.length > 54 || rows.length !== 7) throw new Error("Invalid contribution grid");
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("width", width);
-  svg.setAttribute("height", height);
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("class", "hero-heatmap life-board is-active");
-  svg.setAttribute("id", "github-heatmap");
-  svg.setAttribute("aria-hidden", "true");
-  const seed = Array(columns.length * rows.length).fill(null);
-  const indices = [];
-  // Never import remote SVG nodes, styles, attributes, or executable content.
-  const rects = entries.map((entry) => {
-    const rect = document.createElementNS(svg.namespaceURI, "rect");
-    for (const key of ["x", "y", "width", "height"]) rect.setAttribute(key, entry[key]);
-    rect.setAttribute("data-score", entry.score);
-    rect.setAttribute("data-date", entry.date);
-    if (/^\d+$/.test(entry.count ?? "") && Number.isSafeInteger(Number(entry.count))) {
-      rect.setAttribute("data-count", entry.count);
-    }
-    const index = rows.indexOf(entry.y) * columns.length + columns.indexOf(entry.x);
-    if (seed[index] !== null) throw new Error("Duplicate contribution cell");
-    indices.push(index);
-    seed[index] = entry.score > 0;
-    svg.append(rect);
-    return rect;
-  });
+  for (const day of days.values()) {
+    const position = `${day.x},${day.y}`;
+    const rect = existing.get(position) ?? document.createElementNS(svg.namespaceURI, "rect");
+    existing.delete(position);
+    for (const key of ["x", "y", "width", "height"]) setAttribute(rect, key, day[key]);
+    setAttribute(rect, "data-score", day.score);
+    setAttribute(rect, "data-date", day.date);
+    setAttribute(rect, "data-count", day.count);
+    if (!rect.parentElement) svg.append(rect);
+    day.rect = rect;
+  }
+  for (const unused of existing.values()) unused.remove();
+
+  // Never insert remote SVG nodes or copy arbitrary attributes.
+  const labels = [...svg.querySelectorAll("text")];
   for (const label of root.querySelectorAll("text")) {
     const text = label.textContent.trim();
     const x = Number(label.getAttribute("x"));
     const y = Number(label.getAttribute("y"));
     if (!/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|Mon|Wed|Fri)$/.test(text)
         || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > width || y < 0 || y > height) continue;
-    const node = document.createElementNS(svg.namespaceURI, "text");
-    node.textContent = text;
-    node.setAttribute("x", x);
-    node.setAttribute("y", y);
-    node.setAttribute("class", /^(Mon|Wed|Fri)$/.test(text) ? "day-label" : "month-label");
-    svg.append(node);
+    const node = labels.shift() ?? document.createElementNS(svg.namespaceURI, "text");
+    if (node.textContent !== text) node.textContent = text;
+    setAttribute(node, "x", x);
+    setAttribute(node, "y", y);
+    setAttribute(node, "class", /^(Mon|Wed|Fri)$/.test(text) ? "day-label" : "month-label");
+    if (!node.parentElement) svg.append(node);
   }
-  return { svg, rects, indices, seed, width: columns.length, height: rows.length };
+  for (const unused of labels) unused.remove();
+}
+
+function createLifeBoard(svg, source) {
+  const parsed = source === undefined ? null : new DOMParser().parseFromString(source, "image/svg+xml");
+  const root = parsed?.documentElement ?? svg;
+  const width = Number(root.getAttribute("width"));
+  const height = Number(root.getAttribute("height"));
+  const rects = root.querySelectorAll("rect[data-date][data-score]");
+  if (root.localName !== "svg" || parsed?.querySelector("parsererror")
+      || !Number.isFinite(width) || width <= 0 || width > 2048
+      || !Number.isFinite(height) || height <= 0 || height > 512
+      || rects.length < 300 || rects.length > 378) throw new Error("Invalid contribution graph");
+
+  const entries = Array.from(rects, (rect) => {
+    const x = Number(rect.getAttribute("x"));
+    const y = Number(rect.getAttribute("y"));
+    const w = Number(rect.getAttribute("width"));
+    const h = Number(rect.getAttribute("height"));
+    const score = Number(rect.getAttribute("data-score"));
+    const date = rect.getAttribute("data-date");
+    const rawCount = rect.getAttribute("data-count");
+    const count = /^\d+$/.test(rawCount) ? Number(rawCount) : NaN;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(score) || score < 0 || score > 4
+        || !(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= width && y + h <= height)) {
+      throw new Error("Invalid contribution cell");
+    }
+    return {
+      rect, x, y, width: w, height: h, score, date,
+      count: Number.isSafeInteger(count) ? count : null,
+      time: Date.parse(date + "T00:00:00Z"),
+    };
+  });
+  const columns = [...new Set(entries.map((day) => day.x))].sort((a, b) => a - b);
+  const rows = [...new Set(entries.map((day) => day.y))].sort((a, b) => a - b);
+  if (columns.length > 54 || rows.length !== 7) throw new Error("Invalid contribution grid");
+  const seed = Array(columns.length * rows.length).fill(null);
+  const days = new Map();
+  for (const day of entries) {
+    day.index = rows.indexOf(day.y) * columns.length + columns.indexOf(day.x);
+    if (days.has(day.index)) throw new Error("Duplicate contribution cell");
+    days.set(day.index, day);
+    seed[day.index] = day.score > 0;
+  }
+  // Validate the entire snapshot before changing the displayed board.
+  if (parsed) updateChart(svg, root, days, width, height);
+  return { svg, days, seed, width: columns.length, height: rows.length };
 }
 
 function setupLife({ refreshContributions, pulse }) {
-  const placeholder = document.querySelector("#github-heatmap");
-  if (!placeholder) return;
-  const wrap = placeholder.parentElement;
+  const svg = document.querySelector("#github-heatmap");
+  if (!svg) return;
+  const wrap = svg.parentElement;
   const label = pulse
     ? "Activity calendar. Tap a day or use the arrow keys for details. Double-tap or press Enter to play Game of Life."
     : "GitHub contributions. Activate to bring them to life.";
@@ -125,11 +151,19 @@ function setupLife({ refreshContributions, pulse }) {
   }
   updateControls();
 
+  let displayedSource;
   function showSnapshot(source) {
-    const next = createLifeBoard(source);
-    (board?.svg || placeholder).replaceWith(next.svg);
-    board = next;
-    activity?.setBoard(next);
+    if (board && source === displayedSource) return;
+    const refreshing = Boolean(board);
+    board = createLifeBoard(svg, source);
+    displayedSource = source;
+    if (refreshing) svg.classList.add("is-refreshing");
+    activity?.setBoard(board);
+    if (refreshing) {
+      // Commit new scores immediately, then restore the normal theme and Life transitions.
+      svg.getBoundingClientRect();
+      svg.classList.remove("is-refreshing");
+    }
   }
   try {
     const saved = localStorage.getItem(snapshotKey);
@@ -137,7 +171,7 @@ function setupLife({ refreshContributions, pulse }) {
   } catch {
     // Invalid or unavailable storage must not prevent a fresh load.
   }
-  if (!board) showSnapshot(placeholder.outerHTML);
+  if (!board) showSnapshot();
 
   function reset() {
     activity?.dismiss();
@@ -153,7 +187,7 @@ function setupLife({ refreshContributions, pulse }) {
     cells = nextGeneration(cells, board.width, board.height);
     generation++;
     board.svg.classList.add("is-living");
-    board.rects.forEach((rect, i) => rect.classList.toggle("is-alive", cells[board.indices[i]]));
+    for (const day of board.days.values()) day.rect.classList.toggle("is-alive", cells[day.index]);
     timer = setTimeout(generation >= 36 || reducedMotion() ? reset : step,
       generation >= 36 || reducedMotion() ? 1500 : 160);
   }
@@ -198,7 +232,8 @@ function setupLife({ refreshContributions, pulse }) {
   wrap.addEventListener("click", (event) => {
     if (activity) {
       event.stopPropagation();
-      const touch = event.pointerType === "touch" || (!event.pointerType && event.detail > 0 && pointerType === "touch");
+      // WebKit can report a mouse click after a touch pointerdown.
+      const touch = event.pointerType === "touch" || (event.detail > 0 && pointerType === "touch");
       pointerType = null;
       if (touch && !activity.tap(event)) return;
     }

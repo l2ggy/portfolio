@@ -386,21 +386,17 @@ button {
   transform: scale(0.65);
 }
 
-.theme-toggle.is-dark .theme-icon {
-  transform: rotate(0deg);
-}
-
-.theme-toggle:not(.is-dark) .theme-icon {
+:root[data-theme="light"] .theme-icon {
   transform: rotate(-36deg);
 }
 
-.theme-toggle:not(.is-dark) .theme-icon__sun,
-.theme-toggle:not(.is-dark) .theme-icon__rays {
+:root[data-theme="light"] .theme-icon__sun,
+:root[data-theme="light"] .theme-icon__rays {
   opacity: 1;
   transform: scale(1);
 }
 
-.theme-toggle:not(.is-dark) .theme-icon__moon {
+:root[data-theme="light"] .theme-icon__moon {
   opacity: 0;
   transform: scale(0.72);
 }
@@ -844,6 +840,7 @@ body.is-globe-dragging * {
   45%, 60% { opacity: .1; transform: translateX(-3px); }
 }
 .life-board { pointer-events: none; }
+.life-board.is-refreshing rect { transition: none; }
 .hero-heatmap text { fill: #767676; font-family: inherit; font-size: 10px; }
 .hero-heatmap .day-label { font-size: 9px; }
 .life-board rect { fill: var(--heatmap-empty, #eee); }

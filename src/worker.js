@@ -1,10 +1,9 @@
-import { monkeytypeProfileEndpoints, parseMonkeytypeProfile } from "./shared/monkeytype.js";
 import { readActivity, refreshActivity } from "./activity.js";
 import { renderGithubContributionSvg } from "./github-contributions.js";
 import { readLeetCode, refreshLeetCode } from "./leetcode.js";
+import { readMonkeytype, refreshMonkeytype } from "./monkeytype.js";
 
 const STATS_CACHE_CONTROL = "public, max-age=900";
-const UPSTREAM_TIMEOUT_MS = 8_000;
 // Both calendar providers must fit inside the browser's eight-second refresh window.
 const CONTRIBUTION_SOURCE_TIMEOUT_MS = 3_000;
 const noStore = { "cache-control": "no-store" };
@@ -41,19 +40,11 @@ export const isAllowedVisitOrigin = (request) => {
   const origin = request.headers.get("origin");
   return !origin || origin === new URL(request.url).origin;
 };
-const trackVisit = async (request, env) => {
-  if (!isAllowedVisitOrigin(request)) {
-    return jsonResponse({ error: "Forbidden" }, { status: 403 });
-  }
-
-  if (!env.DB) {
-    return jsonResponse({ error: "Database binding not configured" }, { status: 500 });
-  }
-
+const prepareVisit = async (request, db) => {
   const path = await parseVisitPath(request);
   const ip = request.headers.get("CF-Connecting-IP") || "";
   const cf = request.cf || {};
-  await env.DB.prepare(
+  return db.prepare(
     `
       INSERT INTO visits (visited_at, path, ip, country, region, city, lat, lon)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -68,17 +59,19 @@ const trackVisit = async (request, env) => {
       cf.city ?? null,
       cf.latitude ?? null,
       cf.longitude ?? null,
-    )
-    .run();
-
-  return jsonResponse({ ok: true });
+    );
 };
-const getVisitStats = async (env) => {
+const visitStatsResponse = async (env, visitRequest) => {
+  if (visitRequest && !isAllowedVisitOrigin(visitRequest)) {
+    return jsonResponse({ error: "Forbidden" }, { status: 403 });
+  }
+
   if (!env.DB) {
     return jsonResponse({ error: "Database binding not configured" }, { status: 500 });
   }
 
-  const [totalsResult, locationsResult] = await env.DB.batch([
+  const results = await env.DB.batch([
+    ...(visitRequest ? [await prepareVisit(visitRequest, env.DB)] : []),
     env.DB.prepare(
       "SELECT total_visits, unique_visitors FROM visit_totals WHERE id = 1",
     ),
@@ -90,41 +83,27 @@ const getVisitStats = async (env) => {
       `,
     ),
   ]);
+  const [totalsResult, locationsResult] = results.slice(-2);
   const totals = totalsResult?.results?.[0];
 
-  return jsonResponse(
-    {
-      totalVisits: Number(totals?.total_visits || 0),
-      uniqueVisitors: Number(totals?.unique_visitors || 0),
-      locations: (locationsResult?.results || []).map((row) => ({
-        lat: Number(row.lat),
-        lon: Number(row.lon),
-        count: Number(row.count),
-      })),
-    },
-  );
+  return jsonResponse({
+    ...(visitRequest && { ok: true }),
+    totalVisits: Number(totals?.total_visits || 0),
+    uniqueVisitors: Number(totals?.unique_visitors || 0),
+    locations: (locationsResult?.results || []).map((row) => ({
+      lat: Number(row.lat),
+      lon: Number(row.lon),
+      count: Number(row.count),
+    })),
+  });
 };
 
-const getMonkeytypeStats = async (username) => {
-  for (const endpoint of monkeytypeProfileEndpoints(username)) {
-    const response = await fetch(endpoint, {
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
-    if (response.ok) {
-      return parseMonkeytypeProfile(await response.json());
-    }
-    await response.body?.cancel();
-  }
-  throw new Error("Monkeytype request failed");
-};
-
-const getStats = async (requestUrl, env) => {
+const getStats = async (requestUrl, env, ctx) => {
   const leetcode = requestUrl.searchParams.get("leetcode") || "lagsterino";
   const monkeytype = requestUrl.searchParams.get("monkeytype") || "laggy";
   const [leetcodeResult, monkeytypeResult] = await Promise.allSettled([
     readLeetCode(env, leetcode),
-    getMonkeytypeStats(monkeytype),
+    readMonkeytype(env, monkeytype, ctx),
   ]);
   const leetcodeStats = leetcodeResult.status === "fulfilled" ? leetcodeResult.value?.stats ?? null : null;
   const monkeytypeStats = monkeytypeResult.status === "fulfilled" ? monkeytypeResult.value : null;
@@ -168,7 +147,7 @@ const getCachedResponse = async (request, ctx, load) => {
 };
 
 const getStatsResponse = (request, requestUrl, env, ctx) => getCachedResponse(request, ctx, async () => {
-  const { complete, payload } = await getStats(requestUrl, env);
+  const { complete, payload } = await getStats(requestUrl, env, ctx);
   return jsonResponse(payload, {
     headers: complete ? { "cache-control": STATS_CACHE_CONTROL } : noStore,
   });
@@ -226,14 +205,14 @@ export default {
       if (request.method !== "POST") {
         return methodNotAllowed("POST");
       }
-      return trackVisit(request, env);
+      return visitStatsResponse(env, request);
     }
 
     if (requestUrl.pathname === "/api/visit-stats") {
       if (request.method !== "GET") {
         return methodNotAllowed("GET");
       }
-      return getVisitStats(env);
+      return visitStatsResponse(env);
     }
 
     if (requestUrl.pathname === "/api/stats") {
@@ -282,9 +261,12 @@ export default {
   },
 
   async scheduled(_controller, env) {
-    const [activity, leetcode] = await Promise.allSettled([refreshActivity(env), refreshLeetCode(env)]);
+    const [activity, leetcode, monkeytype] = await Promise.allSettled([
+      refreshActivity(env), refreshLeetCode(env), refreshMonkeytype(env),
+    ]);
     if (activity.status === "rejected") console.warn("Activity refresh failed:", activity.reason);
     if (leetcode.status === "rejected") console.warn("LeetCode activity refresh failed:", leetcode.reason);
+    if (monkeytype.status === "rejected") console.warn("Monkeytype refresh failed:", monkeytype.reason);
     for (const [source, result] of Object.entries(activity.value ?? {})) {
       if (result.status === "failed") console.warn(`${source} activity refresh failed: ${result.error}`);
     }

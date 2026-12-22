@@ -8,7 +8,7 @@ This project combines:
 
 - **Static frontend assets** in `public/` (HTML, CSS, JavaScript, and images).
 - **A Worker backend** in `src/worker.js` for dynamic stats and visit tracking.
-- **Cloudflare D1** for visitor analytics storage.
+- **Cloudflare D1** for visitor analytics and profile snapshots.
 
 At runtime, the Worker serves static files through the `ASSETS` binding and exposes lightweight APIs under `/api/*`.
 
@@ -16,16 +16,16 @@ At runtime, the Worker serves static files through the `ASSETS` binding and expo
 
 ### Frontend (`public/`)
 
-- `public/index.html` contains the semantic portfolio content.
-- `public/js/main.js` initializes theme, remote stats, visit tracking, and the interactive globe.
+- `public/index.html` applies the saved or system theme before the first paint.
+- `public/js/main.js` initializes theme controls, remote stats, visit tracking, and the interactive globe.
 
 ### Backend (`src/worker.js`)
 
 The Worker provides these API routes:
 
-- `POST /api/visit` — records a page visit (path + geo/IP metadata from Cloudflare request context).
-- `GET /api/visit-stats` — returns total visits, unique visitors, and aggregated map points.
-- `GET /api/stats` — returns the saved LeetCode stats and fetches Monkeytype stats, including public typing activity when available.
+- `POST /api/visit` — records a visit and returns the updated totals and map points in one D1 batch.
+- `GET /api/visit-stats` — reads the same totals and map points without recording a visit. The page uses this fallback if the POST returns no stats.
+- `GET /api/stats` — returns the saved LeetCode and Monkeytype stats, including public typing activity when available.
 - `GET /api/contributions` — reads daily counts and activity levels from the public GitHub contribution calendar and caches the graph for five minutes.
 - `GET /api/activity` — returns saved daily totals for LeetCode and configured Codeforces and Chess.com profiles.
 
@@ -92,6 +92,8 @@ curl --fail http://127.0.0.1:8789/__scheduled
 
 The preview uses a separate local D1 database. One LeetCode request per UTC day refreshes both the profile stats and the submission calendar. If LeetCode fails, the Worker serves the last successful snapshot and waits until the next day to try again.
 
+The daily job also refreshes Monkeytype. The first successful lookup for `laggy` seeds the snapshot. When a stats request reaches D1 and the snapshot is at least 15 minutes old, the Worker returns it immediately and refreshes it in the background. A failed refresh leaves the last good profile intact.
+
 ## Database migration and deploy
 
 Run these commands from the repository root. Apply the D1 migration before deploying the updated Worker.
@@ -115,7 +117,7 @@ Run these commands from the repository root. Apply the D1 migration before deplo
 
    The database ID must match `wrangler.toml` before continuing.
 
-3. List the unapplied production migrations. The expected pending files are `0004_leetcode_snapshot.sql` and, if still pending, `0003_activity_snapshots.sql` and `0002_aggregate_visits.sql`:
+3. List the unapplied production migrations. Expect `0005_monkeytype_snapshot.sql` and any still-pending migrations from `0002` through `0004`.
 
    ```bash
    npx wrangler d1 migrations list portfolio-visits --remote

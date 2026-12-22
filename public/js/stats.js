@@ -182,18 +182,8 @@ const renderMonkeytype = (section, monkeytype) => {
 };
 
 const loadMonkeytypeDirect = async (username) => {
-  const { monkeytypeProfileEndpoints, parseMonkeytypeProfile } = await import(
-    "./shared/monkeytype.js"
-  );
-  const signal = AbortSignal.timeout(8_000);
-  for (const endpoint of monkeytypeProfileEndpoints(username)) {
-    const response = await fetch(endpoint, { headers: { accept: "application/json" }, signal });
-    if (response.ok) {
-      return parseMonkeytypeProfile(await response.json());
-    }
-    await response.body?.cancel();
-  }
-  return null;
+  const { fetchMonkeytypeProfile } = await import("./shared/monkeytype.js?v=20261222");
+  return fetchMonkeytypeProfile(username);
 };
 
 const loadStats = async (leetcode, monkeytype) => {

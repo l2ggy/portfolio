@@ -1,10 +1,10 @@
 import { splitHeroNameLetters } from "./hero-name.js";
 import { setupInteractiveGlobe } from "./interactive-globe.js?v=20261204";
 import { setupDetails } from "./easter-eggs/details.js?v=20260904";
-import { setupStatsEggs } from "./easter-eggs/stats.js?v=20261201-pulse-leetcode";
+import { setupStatsEggs } from "./easter-eggs/stats.js?v=20261222";
 import setupFooterRunner from "./easter-eggs/footer-runner.js?v=20261010";
-import { setupStats } from "./stats.js?v=20261202";
-import { initEntryInteractions, setupTheme } from "./theme.js?v=20261204-selection";
+import { setupStats } from "./stats.js?v=20261222";
+import { initEntryInteractions, setupTheme } from "./theme.js?v=20261222";
 
 const initMobileGlobePlacement = () => {
   const media = window.matchMedia("(max-width: 700px)");
@@ -28,22 +28,21 @@ const initMobileGlobePlacement = () => {
   media.addEventListener("change", placeGlobe);
 };
 
-const initVisitStats = async () => {
+const fetchVisitStats = async (url, options) => {
   try {
-    await fetch("/api/visit", { method: "POST", keepalive: true });
-  } catch {
-    // no-op
-  }
-
-  try {
-    const response = await fetch("/api/visit-stats");
-    if (!response.ok) {
-      return null;
-    }
-    return await response.json();
+    const response = await fetch(url, options);
+    if (!response.ok) return null;
+    const stats = await response.json();
+    return Number.isFinite(stats?.totalVisits) && Array.isArray(stats.locations) ? stats : null;
   } catch {
     return null;
   }
+};
+
+const initVisitStats = async () => {
+  const stats = await fetchVisitStats("/api/visit", { method: "POST", keepalive: true });
+  // Older Workers only acknowledge the write. Never retry a POST that may have succeeded.
+  return stats ?? fetchVisitStats("/api/visit-stats");
 };
 
 const updateVisitCount = (visitStats) => {

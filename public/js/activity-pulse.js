@@ -73,20 +73,7 @@ export function setupActivityPulse(wrap) {
     const inspecting = !tooltip.hidden;
     dismiss();
     board = next;
-    days = new Map(board.rects.map((rect, i) => {
-      const index = board.indices[i];
-      const date = rect.getAttribute("data-date");
-      const rawCount = rect.getAttribute("data-count");
-      const count = /^\d+$/.test(rawCount) ? Number(rawCount) : NaN;
-      return [index, {
-        index, rect, date,
-        github: Number(rect.getAttribute("data-score")),
-        githubCount: Number.isSafeInteger(count) ? count : null,
-        time: Date.parse(date + "T00:00:00Z"),
-        x: Number(rect.getAttribute("x")), y: Number(rect.getAttribute("y")),
-        w: Number(rect.getAttribute("width")), h: Number(rect.getAttribute("height")),
-      }];
-    }));
+    days = board.days;
     let latest;
     let sameDate;
     for (const day of days.values()) {
@@ -131,7 +118,7 @@ export function setupActivityPulse(wrap) {
   }
 
   function strength(day) {
-    let total = day.github / 4 + Math.min(1, (typing.get(day.time) ?? 0) / 15);
+    let total = day.score / 4 + Math.min(1, (typing.get(day.time) ?? 0) / 15);
     for (const source of additional) total += Math.min(1, (source.counts.get(day.time) ?? 0) / source.cap);
     return total;
   }
@@ -140,7 +127,10 @@ export function setupActivityPulse(wrap) {
     for (const day of days.values()) {
       const total = strength(day);
       const alpha = total ? .12 + .76 * Math.sqrt(Math.min(1, total / 1.6)) : 0;
-      day.rect.style.setProperty("--pulse-level", alpha.toFixed(3));
+      const level = alpha.toFixed(3);
+      if (day.rect.style.getPropertyValue("--pulse-level") !== level) {
+        day.rect.style.setProperty("--pulse-level", level);
+      }
     }
   }
 
@@ -168,7 +158,7 @@ export function setupActivityPulse(wrap) {
     if (!transform) return undefined;
     const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
     for (const day of days.values()) {
-      if (x >= day.x && y >= day.y && x < day.x + day.w && y < day.y + day.h) return day;
+      if (x >= day.x && y >= day.y && x < day.x + day.width && y < day.y + day.height) return day;
     }
   }
 
@@ -181,9 +171,9 @@ export function setupActivityPulse(wrap) {
       value.textContent = text;
       if (text) details.push(`${label} ${text}`);
     };
-    show("GitHub", github, current.githubCount === null && current.github > 0
-      ? `Level ${current.github}/4`
-      : describeCount(current.githubCount, "contribution"));
+    show("GitHub", github, current.count === null && current.score > 0
+      ? `Level ${current.score}/4`
+      : describeCount(current.count, "contribution"));
     show("Monkeytype", monkeytype, describeCount(typing.get(current.time), "test"));
     for (const source of additional) {
       show(source.label, source.value, describeCount(source.counts.get(current.time), source.unit, source.plural));

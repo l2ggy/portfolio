@@ -4,10 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Boris Kafidov</title>
+    <script>
+      // Apply the palette before the stylesheet paints, even on a slow module load.
+      {
+        const root = document.documentElement;
+        root.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        try {
+          const saved = localStorage.getItem("portfolio-theme-override");
+          if (saved === "light" || saved === "dark") root.dataset.theme = saved;
+          if (localStorage.getItem("portfolio-burgundy") === "true") root.dataset.colorScheme = "burgundy";
+        } catch {
+          // Storage may be blocked.
+        }
+      }
+    </script>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/apple-touch-icon.png" type="image/png" sizes="180x180" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
-    <link rel="stylesheet" href="styles.css?v=20261209-text-size" />
+    <link rel="stylesheet" href="styles.css?v=20261222-theme" />
   </head>
   <body>
     <header class="bar topbar">
@@ -588,6 +602,6 @@
       </div>
     </footer>
 
-    <script type="module" src="js/main.js?v=20261204-selection"></script>
+    <script type="module" src="js/main.js?v=20261222-stats"></script>
   </body>
 </html>

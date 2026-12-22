@@ -45,6 +45,13 @@ const storedLeetCode = {
   },
 };
 
+const emptyMonkeytype = {
+  bind(profile) {
+    assert.equal(profile, "laggy");
+    return { first: async () => null, run: async () => ({ success: true }) };
+  },
+};
+
 const setGlobal = (name, value) => {
   const original = Object.getOwnPropertyDescriptor(globalThis, name);
   Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
@@ -162,23 +169,25 @@ test("the Worker rejects wrong API methods and unknown API routes", async () => 
   assert.deepEqual(await missing.json(), { error: "Not found" });
 });
 
-test("POST /api/visit preserves the raw visit and handles a null JSON body", async () => {
-  const prepared = [];
+test("POST /api/visit batches one raw insert with updated stats and handles a null JSON body", async () => {
+  const batches = [];
   const DB = {
     prepare(sql) {
-      const statement = {
+      return {
         sql,
-        values: [],
         bind(...values) {
           this.values = values;
           return this;
         },
-        async run() {
-          return { success: true };
-        },
       };
-      prepared.push(statement);
-      return statement;
+    },
+    async batch(statements) {
+      batches.push(statements);
+      return [
+        { results: [] },
+        { results: [{ total_visits: 12, unique_visitors: 5 }] },
+        { results: [{ lat: 43.65, lon: -79.38, count: 7 }] },
+      ];
     },
   };
   const request = new Request("https://portfolio.example/api/visit", {
@@ -204,11 +213,20 @@ test("POST /api/visit preserves the raw visit and handles a null JSON body", asy
 
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await response.json(), { ok: true });
-  assert.equal(prepared.length, 1);
-  assert.match(prepared[0].sql, /INSERT INTO visits/);
-  assert.ok(Number.isFinite(Date.parse(prepared[0].values[0])));
-  assert.deepEqual(prepared[0].values.slice(1), [
+  assert.deepEqual(await response.json(), {
+    ok: true,
+    totalVisits: 12,
+    uniqueVisitors: 5,
+    locations: [{ lat: 43.65, lon: -79.38, count: 7 }],
+  });
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].length, 3);
+  const [insert, totals, locations] = batches[0];
+  assert.match(insert.sql, /INSERT INTO visits/);
+  assert.match(totals.sql, /FROM visit_totals/);
+  assert.match(locations.sql, /FROM visit_locations/);
+  assert.ok(Number.isFinite(Date.parse(insert.values[0])));
+  assert.deepEqual(insert.values.slice(1), [
     "/",
     "203.0.113.1",
     "CA",
@@ -299,7 +317,7 @@ test("GET /api/stats caches only a fully successful response", async () => {
       "https://portfolio.example/api/stats?leetcode=lagsterino&monkeytype=laggy",
     );
     const ctx = { waitUntil: (promise) => background.push(promise) };
-    const env = { DB: { prepare: () => storedLeetCode } };
+    const env = { DB: { prepare: (sql) => sql.includes("leetcode_snapshot") ? storedLeetCode : emptyMonkeytype } };
     const first = await worker.fetch(request, env, ctx);
     await Promise.all(background);
     const firstPayload = await first.json();
@@ -322,6 +340,7 @@ test("GET /api/stats caches only a fully successful response", async () => {
 });
 
 test("GET /api/stats does not cache a partial response or request another LeetCode profile", async () => {
+  const queries = [];
   let puts = 0;
   const restoreFetch = setGlobal("fetch", async (url) => {
     assert.match(String(url), /monkeytype\.com/);
@@ -339,10 +358,14 @@ test("GET /api/stats does not cache a partial response or request another LeetCo
   try {
     const response = await worker.fetch(
       new Request("https://portfolio.example/api/stats?leetcode=different-user"),
-      { DB: { prepare: () => assert.fail("Only the portfolio profile is stored") } },
+      { DB: { prepare(sql) {
+        queries.push(sql);
+        return emptyMonkeytype;
+      } } },
     );
     const payload = await response.json();
 
+    assert.ok(queries.length && queries.every(sql => sql.includes("monkeytype_snapshot")));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(payload.leetcode, null);

@@ -3,6 +3,16 @@ export const monkeytypeProfileEndpoints = (username) => {
   return [`${profile}?isUid=false`, profile];
 };
 
+export async function fetchMonkeytypeProfile(username) {
+  const signal = AbortSignal.timeout(8_000);
+  for (const endpoint of monkeytypeProfileEndpoints(username)) {
+    const response = await fetch(endpoint, { headers: { accept: "application/json" }, signal });
+    if (response.ok) return parseMonkeytypeProfile(await response.json());
+    await response.body?.cancel();
+  }
+  throw new Error("Monkeytype request failed");
+}
+
 const DAY_MS = 86_400_000;
 
 const parseTestActivity = (activity) => {

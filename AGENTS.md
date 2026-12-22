@@ -16,6 +16,10 @@ This repository prioritizes **clarity, consistency, and minimalism**. These rule
 - Use a small design vocabulary and apply it everywhere.
 - If a new style pattern appears more than once, promote it to a reusable class/component.
 
+### Rendering and animation
+- Never cap the frame rate of any animation, including the globe. Use the highest native frame rate the user's browser and device can deliver. Honor reduced-motion preferences.
+- Render the whole page on load, including the globe and everything below the fold. Never wait for an element to enter the viewport before rendering it.
+
 ## 3) Project structure: clean + minimal
 - Use a simple, obvious folder/file structure.
 - Group code by purpose and avoid deep nesting without clear value.
