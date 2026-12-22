@@ -77,7 +77,7 @@ const visitStatsResponse = async (env, visitRequest) => {
     ),
     env.DB.prepare(
       `
-        SELECT lat, lon, visit_count AS count
+        SELECT lat, lon, visit_count AS count, city, country
         FROM visit_locations
         ORDER BY visit_count DESC, lat, lon
       `,
@@ -94,6 +94,8 @@ const visitStatsResponse = async (env, visitRequest) => {
       lat: Number(row.lat),
       lon: Number(row.lon),
       count: Number(row.count),
+      city: row.city,
+      country: row.country,
     })),
   });
 };

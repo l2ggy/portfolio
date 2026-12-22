@@ -183,22 +183,43 @@ const mountGlobe = async (t, viewport = {}) => {
   const frames = new Set();
   const context = {
     save() {}, restore() {}, translate() {}, scale() {}, clearRect() {},
-    moveTo() {}, beginPath() {}, closePath() {}, arc() {}, stroke() {}, fill() {},
+    moveTo() {}, beginPath() {}, closePath() {}, stroke() {}, fill() {},
+    arc(x, y, radius) {
+      if (radius > 1 && radius < 100) this.dot = { x, y, radius };
+      if (radius > 100) this.sphere = { x, y, radius };
+    },
     lines: 0,
     lineTo() { this.lines += 1; },
   };
   const frame = {
     querySelector: () => frame,
     getBoundingClientRect: () => ({ width: 251.75, top: 0, bottom: 500, left: 0, right: 251.75 }),
+    append() {},
     getAnimations: () => [],
     style: { setProperty() {} },
     classList: { toggle() {} },
   };
-  const canvas = { getContext: () => context, style: {} };
+  const label = { hidden: true, style: frame.style, offsetWidth: 100, offsetHeight: 36 };
+  const view = Object.assign(new EventTarget(), {
+    open: false,
+    clientWidth: 393,
+    clientHeight: 630,
+    querySelector: () => label,
+    prepend() {},
+    showModal() { this.open = true; },
+    close() {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    },
+  });
+  const bounds = () => view.open ? { width: 393, height: 630, left: 0, top: 0 } : frame.getBoundingClientRect();
+  const canvas = { getContext: () => context, getBoundingClientRect: bounds, style: {} };
   const globe = {
     closest: () => frame,
     querySelector: () => canvas,
-    getBoundingClientRect: frame.getBoundingClientRect,
+    getBoundingClientRect: bounds,
+    animate: () => ({ finish() {} }),
+    focus() {},
     blur() {},
     setPointerCapture() {},
     hasPointerCapture: () => false,
@@ -207,7 +228,10 @@ const mountGlobe = async (t, viewport = {}) => {
     addEventListener: (name, listener) => events.set(name, listener),
   };
   const classList = { add() {}, remove() {} };
-  globalThis.document = { querySelector: () => globe, documentElement: {}, body: { classList }, addEventListener() {} };
+  globalThis.document = {
+    querySelector: (selector) => selector === ".globe-view" ? view : globe,
+    documentElement: {}, body: { classList }, addEventListener() {},
+  };
   globalThis.window = {
     devicePixelRatio: 3,
     visualViewport: Object.assign(new EventTarget(), { scale: 1, width: 393, height: 630, offsetLeft: 0, offsetTop: 0 }, viewport),
@@ -222,21 +246,21 @@ const mountGlobe = async (t, viewport = {}) => {
     },
     cancelAnimationFrame: (callback) => frames.delete(callback),
     addEventListener() {},
-    setTimeout() {},
+    setTimeout,
   };
   globalThis.MutationObserver = class { observe() {} };
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => "0" });
   t.after(() => {
     for (const name of ["document", "window", "MutationObserver", "getComputedStyle"]) delete globalThis[name];
   });
-  setupInteractiveGlobe();
+  const setMarkers = setupInteractiveGlobe();
   await setImmediate();
   const tick = (time) => {
     const pending = [...frames];
     frames.clear();
     pending.forEach((callback) => callback(time));
   };
-  return { globe, canvas, events, attributes, context, queries, frames, tick };
+  return { globe, canvas, events, attributes, context, queries, frames, tick, view, label, setMarkers };
 };
 
 test("the globe paints at native pixel density on load and every supplied frame", async (t) => {
@@ -351,4 +375,120 @@ test("globe forms cycle locally and keyboard reset preserves browser shortcuts",
   assert.equal(mode(), "earth");
   assert.equal(key("ArrowLeft"), true);
   assert.equal(key("Tab"), false);
+});
+
+test("only a stationary hold expands the globe and its release does not trigger mobile zoom", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { events, view, canvas, tick } = await mountGlobe(t);
+  const pointer = { pointerId: 1, pointerType: "touch", button: 0, clientX: 126, clientY: 126, preventDefault() {} };
+  const fire = (type, changes) => events.get(type)({ ...pointer, type, ...changes });
+  fire("pointerdown");
+  fire("pointermove", { clientX: 150 });
+  t.mock.timers.tick(600);
+  assert.equal(view.open, false);
+  fire("pointerup");
+  fire("pointerdown");
+  fire("pointercancel");
+  t.mock.timers.tick(600);
+  assert.equal(view.open, false);
+  fire("pointerdown");
+  t.mock.timers.tick(499);
+  assert.equal(view.open, false);
+  t.mock.timers.tick(1);
+  assert.equal(view.open, true);
+  fire("pointerup");
+  tick(10);
+  assert.equal(canvas.width, 1179);
+  view.close();
+  tick(20);
+  assert.equal(canvas.width, 755);
+});
+
+test("hover and tap select only drawn dots and pause rotation until dismissed", async (t) => {
+  const { setMarkers, events, frames, label, tick } = await mountGlobe(t);
+  setMarkers([
+    { lat: 48.14, lon: 11.58, city: "Munich", country: "DE" },
+    { lat: 0, lon: 120, city: "Hidden", country: "XX" },
+  ]);
+  events.get("keydown")({ key: "Enter", preventDefault() {} });
+  tick(10);
+  const point = (lat, lon, pointerType) => {
+    const [x, y] = rotateGlobeVector(geoToVector(lat, lon), -0.4, 0.05);
+    return { pointerId: 1, button: 0, pointerType, clientX: 196.5 + 393 * .44 * x, clientY: 315 - 393 * .44 * y };
+  };
+  events.get("pointermove")(point(0, 120, "mouse"));
+  assert.equal(label.hidden, true);
+  events.get("pointermove")(point(48.14, 11.58, "mouse"));
+  tick(20);
+  assert.equal(label.textContent, "Munich, Germany");
+  assert.equal(label.hidden, false);
+  assert.equal(frames.size, 0);
+  events.get("pointerleave")({ pointerType: "mouse" });
+  assert.equal(label.hidden, true);
+  assert.equal(frames.size, 1);
+  const tap = point(43.65, -79.38, "touch");
+  events.get("pointerdown")(tap);
+  events.get("pointerup")({ ...tap, type: "pointerup" });
+  events.get("pointerleave")(tap);
+  assert.equal(label.textContent, "Toronto, Canada");
+  assert.equal(label.hidden, false);
+});
+
+test("wheel zoom anchors the selected city and keeps dots and canvas at their original size", async (t) => {
+  const { events, view, canvas, context, frames, tick, label } = await mountGlobe(t);
+  events.get("keydown")({ key: "Enter", preventDefault() {} });
+  tick(1);
+  const { x, y, radius } = context.dot;
+  const initial = context.sphere.radius;
+  const pointer = { clientX: x / 3, clientY: y / 3, pointerId: 1, pointerType: "mouse" };
+  const wheel = (deltaY) => {
+    const event = Object.assign(new Event("wheel", { cancelable: true }), pointer, { deltaY, deltaMode: 0 });
+    view.dispatchEvent(event);
+    assert.ok(event.defaultPrevented);
+  };
+  wheel(-10000);
+  tick(2);
+  assert.ok(fetch.mock.calls.some(({ arguments: [url] }) => url === "/data/earth/zoom.bin"));
+  assert.equal(frames.size, 0);
+  assert.equal(context.sphere.radius, initial * 512);
+  assert.equal(context.dot.radius, radius);
+  assert.ok(Math.hypot(context.dot.x - x, context.dot.y - y) < 0.01);
+  assert.deepEqual([canvas.width, canvas.height], [1179, 1890]);
+  events.get("pointermove")(pointer);
+  assert.equal(label.textContent, "Toronto, Canada");
+  wheel(10000);
+  tick(3);
+  assert.equal(label.hidden, true);
+  assert.equal(context.sphere.radius, initial);
+  assert.equal(frames.size, 1);
+});
+
+test("pinching zooms around both fingers, then the remaining finger pans without tapping", async (t) => {
+  const { events, view, context, label, tick } = await mountGlobe(t);
+  const open = () => events.get("keydown")({ key: "Enter", preventDefault() {} });
+  const fire = (type, pointerId, clientX) => events.get(type)({
+    type, pointerId, pointerType: "touch", isPrimary: pointerId === 1, button: 0,
+    clientX, clientY: 315, preventDefault() {},
+  });
+  open();
+  tick(1);
+  const start = context.sphere;
+  fire("pointerdown", 1, 130);
+  fire("pointerdown", 2, 230);
+  fire("pointermove", 1, 80);
+  fire("pointermove", 2, 280);
+  tick(2);
+  assert.equal(context.sphere.radius, start.radius * 2);
+  assert.equal(context.sphere.x, 2 * start.x - 180 * 3);
+  fire("pointerup", 1, 80);
+  const beforePan = context.sphere.x;
+  fire("pointermove", 2, 300);
+  fire("pointerup", 2, 300);
+  tick(3);
+  assert.equal(context.sphere.x, beforePan + 20 * 3);
+  assert.equal(label.hidden, true);
+  view.close();
+  open();
+  tick(4);
+  assert.deepEqual(context.sphere, start);
 });

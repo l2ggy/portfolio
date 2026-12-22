@@ -186,7 +186,7 @@ test("POST /api/visit batches one raw insert with updated stats and handles a nu
       return [
         { results: [] },
         { results: [{ total_visits: 12, unique_visitors: 5 }] },
-        { results: [{ lat: 43.65, lon: -79.38, count: 7 }] },
+        { results: [{ lat: 43.65, lon: -79.38, count: 7, city: "Toronto", country: "CA" }] },
       ];
     },
   };
@@ -217,7 +217,7 @@ test("POST /api/visit batches one raw insert with updated stats and handles a nu
     ok: true,
     totalVisits: 12,
     uniqueVisitors: 5,
-    locations: [{ lat: 43.65, lon: -79.38, count: 7 }],
+    locations: [{ lat: 43.65, lon: -79.38, count: 7, city: "Toronto", country: "CA" }],
   });
   assert.equal(batches.length, 1);
   assert.equal(batches[0].length, 3);
@@ -265,7 +265,7 @@ test("GET /api/visit-stats batches exact aggregate data", async () => {
       batched = statements;
       return [
         { results: [{ total_visits: 12, unique_visitors: 5 }] },
-        { results: [{ lat: 43.65, lon: -79.38, count: 7 }] },
+        { results: [{ lat: 43.65, lon: -79.38, count: 7, city: null, country: null }] },
       ];
     },
   };
@@ -280,7 +280,7 @@ test("GET /api/visit-stats batches exact aggregate data", async () => {
   assert.deepEqual(await response.json(), {
     totalVisits: 12,
     uniqueVisitors: 5,
-    locations: [{ lat: 43.65, lon: -79.38, count: 7 }],
+    locations: [{ lat: 43.65, lon: -79.38, count: 7, city: null, country: null }],
   });
   assert.equal(prepared.length, 2);
   assert.equal(batched.length, 2);

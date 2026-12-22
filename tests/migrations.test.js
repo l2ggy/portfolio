@@ -73,11 +73,48 @@ test("visit aggregates seed existing rows and track future raw inserts", () => {
   }
 });
 
+test("location labels prefer the first complete pair in each rounded cell, before and after migration", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(migration("0001_visits.sql"));
+    db.exec(migration("0002_aggregate_visits.sql"));
+    const insert = db.prepare(`
+      INSERT INTO visits (visited_at, ip, lat, lon, city, country)
+      VALUES ('2026-01-01', ?, ?, ?, ?, ?)
+    `);
+    const visit = (ip, lat, city, country) => insert.run(ip, lat, 11.582, city, country);
+    visit("a", 48.137, " ", "AT");
+    visit("a", 48.138, "Munich", "DE");
+    visit("b", 48.139, "Another city", "DE");
+    visit("c", 90.001, "Invalid", "DE");
+    visit("c", 90, null, null);
+    db.exec(migration("0006_visit_location_labels.sql"));
+
+    const location = db.prepare("SELECT city, country, visit_count FROM visit_locations WHERE lat = ?");
+    assert.deepEqual({ ...location.get(48.14) }, { city: "Munich", country: "DE", visit_count: 3 });
+    assert.deepEqual({ ...location.get(90) }, { city: null, country: null, visit_count: 1 });
+    visit("d", 48.14, null, null);
+    visit("d", 48.14, "Another city", "DE");
+    assert.deepEqual({ ...location.get(48.14) }, { city: "Munich", country: "DE", visit_count: 5 });
+    visit("a", 48.13, "", "AT");
+    visit("b", 48.13, "Munich", null);
+    assert.deepEqual({ ...location.get(48.13) }, { city: "Munich", country: null, visit_count: 2 });
+    visit("c", 48.13, "Munich", "DE");
+    assert.deepEqual({ ...location.get(48.13) }, { city: "Munich", country: "DE", visit_count: 3 });
+    assert.deepEqual({ ...db.prepare("SELECT * FROM visit_totals").get() }, {
+      id: 1, total_visits: 10, unique_visitors: 4,
+    });
+  } finally {
+    db.close();
+  }
+});
+
 test("visit POST includes the new visit and matches the uncached GET without a second write", async () => {
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(migration("0001_visits.sql"));
     db.exec(migration("0002_aggregate_visits.sql"));
+    db.exec(migration("0006_visit_location_labels.sql"));
     const DB = createD1(db);
     const visitRequest = new Request("https://portfolio.example/api/visit", {
       method: "POST",
@@ -87,7 +124,7 @@ test("visit POST includes the new visit and matches the uncached GET without a s
       },
     });
     Object.defineProperty(visitRequest, "cf", {
-      value: { latitude: "43.6532", longitude: "-79.3832" },
+      value: { latitude: "43.6532", longitude: "-79.3832", city: "Toronto", country: "CA" },
     });
 
     const visitResponse = await worker.fetch(visitRequest, { DB });
@@ -99,7 +136,7 @@ test("visit POST includes the new visit and matches the uncached GET without a s
     const stats = {
       totalVisits: 1,
       uniqueVisitors: 1,
-      locations: [{ lat: 43.65, lon: -79.38, count: 1 }],
+      locations: [{ lat: 43.65, lon: -79.38, count: 1, city: "Toronto", country: "CA" }],
     };
     assert.deepEqual(await visitResponse.json(), { ok: true, ...stats });
     assert.deepEqual(await statsResponse.json(), stats);

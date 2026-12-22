@@ -463,6 +463,8 @@ button {
   transform: translateX(-50%);
   overflow: clip;
   touch-action: pinch-zoom;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none;
   user-select: none;
   -webkit-user-drag: none;
@@ -504,6 +506,59 @@ body.is-globe-dragging,
 body.is-globe-dragging * {
   -webkit-user-select: none;
   user-select: none;
+}
+
+:root:has(.globe-view[open]) {
+  overflow: hidden;
+}
+
+body:has(> .globe-view[open]) > :is(.bar, main) {
+  filter: blur(3px);
+}
+
+.globe-view {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+}
+
+.globe-view::backdrop {
+  background: rgb(0 0 0 / 25%);
+}
+
+.globe-view .hero-globe {
+  inset: 0;
+  transform: none;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  transition-property: color, var(--theme-surface-transitions);
+  transition-duration: var(--theme-duration);
+}
+
+.globe-view button {
+  position: absolute;
+  top: max(var(--space-2), env(safe-area-inset-top));
+  right: var(--space-2);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--bg);
+}
+
+.globe-view button:hover {
+  background: var(--line);
 }
 
 .lower-layout {
@@ -903,10 +958,14 @@ body.is-globe-dragging * {
 
 .activity-pulse-tooltip {
   --tooltip-width: min(11.5rem, 100%);
-  position: absolute;
   top: calc(100% + 7px);
   left: clamp(0px, var(--tooltip-x, 50%) - var(--tooltip-width) / 2, 100% - var(--tooltip-width));
   width: var(--tooltip-width);
+}
+
+.activity-pulse-tooltip,
+.globe-label {
+  position: absolute;
   padding: .45rem .55rem;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -916,6 +975,15 @@ body.is-globe-dragging * {
   font-size: .8rem;
   line-height: 1.3;
   pointer-events: none;
+}
+
+.globe-label {
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  transform: translate(-50%, -100%) scale(var(--label-scale));
+  transform-origin: center bottom;
+  overflow-wrap: anywhere;
+  font-size: 1rem;
 }
 
 .activity-pulse-tooltip.is-above { top: -7px; transform: translateY(-100%); }

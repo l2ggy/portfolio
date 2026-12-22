@@ -18,6 +18,7 @@ At runtime, the Worker serves static files through the `ASSETS` binding and expo
 
 - `public/index.html` applies the saved or system theme before the first paint.
 - `public/js/main.js` initializes theme controls, remote stats, visit tracking, and the interactive globe.
+- Hold the globe for half a second or focus it and press Enter to expand it. Drag to rotate, then scroll or pinch to zoom in on a cluster. Drag to pan while zoomed. Hover over or tap a dot to see its location. The + and − keys zoom and 0 resets the view. Press Escape or use the close button to return. A short tap on the inline globe still toggles mobile zoom.
 - The globe uses [Natural Earth land](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/) and [lakes](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-lakes/) at 1:10 million scale. Run `node scripts/build-land.mjs` to regenerate `public/data/earth/` from the pinned public-domain GeoJSON. Only the small world map is needed on load. Zooming adds more detailed coastlines, then regional sections of the original geometry.
 
 ### Backend (`src/worker.js`)
@@ -36,7 +37,7 @@ All non-API requests are forwarded to static assets via `env.ASSETS.fetch(reques
 
 - SQL schema changes live in `migrations/`.
 - `visits` preserves timestamp, path, IP, and location history.
-- Trigger-maintained aggregate tables make visit counts and globe markers constant-cost to query.
+- Trigger-maintained aggregate tables store visit counts and globe markers. Each rounded coordinate uses the first complete city and country pair recorded there, falling back to partial labels when needed.
 
 ## Configuration
 
@@ -118,7 +119,7 @@ Run these commands from the repository root. Apply the D1 migration before deplo
 
    The database ID must match `wrangler.toml` before continuing.
 
-3. List the unapplied production migrations. Expect `0005_monkeytype_snapshot.sql` and any still-pending migrations from `0002` through `0004`.
+3. List the unapplied production migrations. Expect `0006_visit_location_labels.sql` and any still-pending migrations from `0002` through `0005`.
 
    ```bash
    npx wrangler d1 migrations list portfolio-visits --remote

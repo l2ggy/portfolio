@@ -1,5 +1,5 @@
 import { splitHeroNameLetters } from "./hero-name.js";
-import { setupInteractiveGlobe } from "./interactive-globe.js?v=20261222-earth";
+import { setupInteractiveGlobe } from "./interactive-globe.js?v=20261222-explore";
 import { setupDetails } from "./easter-eggs/details.js?v=20260904";
 import { setupStatsEggs } from "./easter-eggs/stats.js?v=20261222-calendar";
 import setupFooterRunner from "./easter-eggs/footer-runner.js?v=20261010";
