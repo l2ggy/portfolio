@@ -32,7 +32,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/apple-touch-icon.png" type="image/png" sizes="180x180" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
-    <link rel="stylesheet" href="styles.css?v=20261222-globe" />
+    <link rel="stylesheet" href="styles.css?v=20261222-zoom" />
   </head>
   <body>
     <header class="bar topbar">
@@ -279,7 +279,9 @@
           <div class="hero-globe-wrap">
             <p class="globe-visitor-count">Visits: <span id="visitor-count">—</span></p>
             <div class="hero-globe-frame">
-              <canvas class="hero-globe" id="hero-globe" width="248" height="248" aria-label="Interactive globe"></canvas>
+              <div class="hero-globe" id="hero-globe" role="img" aria-label="Interactive globe">
+                <canvas width="248" height="248" aria-hidden="true"></canvas>
+              </div>
             </div>
           </div>
         </aside>
@@ -299,6 +301,6 @@
       </div>
     </footer>
 
-    <script type="module" src="js/main.js?v=20261222-coastlines"></script>
+    <script type="module" src="js/main.js?v=20261222-zoom"></script>
   </body>
 </html>

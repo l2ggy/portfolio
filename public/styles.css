@@ -461,8 +461,8 @@ button {
   width: calc(100% * var(--globe-scale, 1));
   height: calc(100% * var(--globe-scale, 1));
   transform: translateX(-50%);
-  display: block;
-  touch-action: none;
+  overflow: clip;
+  touch-action: pinch-zoom;
   -webkit-user-select: none;
   user-select: none;
   -webkit-user-drag: none;
@@ -481,6 +481,14 @@ button {
     stroke var(--theme-duration) ease,
     width 320ms cubic-bezier(0.22, 1, 0.36, 1),
     height 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hero-globe canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 :root[data-theme="light"] .hero-globe {

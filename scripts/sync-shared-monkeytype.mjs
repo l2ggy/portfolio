@@ -1,11 +1,7 @@
-import { copyFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
-const scriptDir = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(scriptDir, "..");
+const source = readFileSync(new URL("../src/shared/monkeytype.js", import.meta.url));
+const target = new URL("../public/js/shared/monkeytype.js", import.meta.url);
 
-await copyFile(
-  resolve(repoRoot, "src/shared/monkeytype.js"),
-  resolve(repoRoot, "public/js/shared/monkeytype.js")
-);
+// The preview watches public/ too. Rewriting an unchanged file would retrigger the build.
+if (!existsSync(target) || !source.equals(readFileSync(target))) writeFileSync(target, source);

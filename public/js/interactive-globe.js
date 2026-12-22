@@ -12,6 +12,35 @@ export const fitGlobeScale = (preferred, frameSize, availableHeight, availableWi
   Math.max(1, availableWidth / frameSize),
 );
 
+// Move in physical pixels with half a step of overscan on either side.
+// Grow in blocks during a pinch, then keep one viewport-sized buffer.
+const PAN_STEP = 64;
+const BUFFER_STEP = 256;
+const cropAxis = (size, start, span) => {
+  const length = Math.min(Math.ceil(size / BUFFER_STEP) * BUFFER_STEP, Math.round(span) + 2 * PAN_STEP);
+  const origin = (Math.round(start / PAN_STEP) - 1) * PAN_STEP;
+  const offset = clamp(origin, 0, Math.max(0, size - length));
+  return { offset, length };
+};
+
+export const globeSurface = (cssSize, pixelRatio, viewport, rect) => {
+  const left = rect ? viewport.offsetLeft - rect.left : 0;
+  const top = rect ? viewport.offsetTop - rect.top : 0;
+  const outside = rect && (left >= cssSize || top >= cssSize || left <= -viewport.width || top <= -viewport.height);
+  // A page restored already pinched still gets a complete first paint below the fold.
+  const dpr = pixelRatio * (rect && !outside ? viewport.scale : 1);
+  const size = Math.max(1, Math.round(cssSize * dpr));
+  if (!rect || outside) return { size, dpr, width: size, height: size, x: 0, y: 0, outside };
+
+  const horizontal = cropAxis(size, left * dpr, viewport.width * dpr);
+  const vertical = cropAxis(size, top * dpr, viewport.height * dpr);
+  return {
+    size, dpr,
+    width: horizontal.length, height: vertical.length,
+    x: horizontal.offset, y: vertical.offset,
+  };
+};
+
 const geoToVector = (lat, lon) => {
   const latRad = (lat * Math.PI) / 180;
   const lonRad = (lon * Math.PI) / 180;
@@ -52,30 +81,42 @@ const createMathGeometry = () => ({
   }),
   orbits: Array.from({ length: 5 }, (_, i) => Array.from({ length: 181 }, (_, j) => orbitPoint(j * TAU / 180, i))),
 });
-const renderMathematicalGlobe = (ctx, sphere, project, mode, geometry, color, phase, dpr) => {
-  const { center, radius } = sphere;
+const renderMathematicalGlobe = (ctx, sphere, project, mode, geometry, color, phase) => {
+  const { cx, cy, radius, width, height, dpr } = sphere;
+  const point = [0, 0, 0];
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   ctx.lineWidth = Math.max(0.7, dpr * 0.65);
   if (mode === "points") {
     for (const vector of geometry.points) {
-      const [x, y, z] = project(vector);
+      const [x, y, z] = project(vector, point);
+      const px = cx + x * radius;
+      const py = cy - y * radius;
+      const dot = dpr * (z < 0 ? 0.65 : 0.8 + z * 0.65);
+      if (px < -dot || py < -dot || px > width + dot || py > height + dot) continue;
       ctx.globalAlpha = z < 0 ? 0.09 : 0.28 + 0.65 * z;
       ctx.beginPath();
-      ctx.arc(center + x * radius, center - y * radius, dpr * (z < 0 ? 0.65 : 0.8 + z * 0.65), 0, TAU);
+      ctx.arc(px, py, dot, 0, TAU);
       ctx.fill();
     }
   } else {
     for (const line of geometry[mode]) {
-      let a = project(line[0]);
+      project(line[0], point);
+      let x = cx + point[0] * radius;
+      let y = cy - point[1] * radius;
       for (let i = 1; i < line.length; i += 1) {
-        const b = project(line[i]);
-        ctx.globalAlpha = b[2] < 0 ? 0.10 : 0.35 + 0.5 * b[2];
+        const prevX = x;
+        const prevY = y;
+        project(line[i], point);
+        x = cx + point[0] * radius;
+        y = cy - point[1] * radius;
+        if (Math.max(x, prevX) < -dpr || Math.min(x, prevX) > width + dpr ||
+            Math.max(y, prevY) < -dpr || Math.min(y, prevY) > height + dpr) continue;
+        ctx.globalAlpha = point[2] < 0 ? 0.10 : 0.35 + 0.5 * point[2];
         ctx.beginPath();
-        ctx.moveTo(center + a[0] * radius, center - a[1] * radius);
-        ctx.lineTo(center + b[0] * radius, center - b[1] * radius);
+        ctx.moveTo(prevX, prevY);
+        ctx.lineTo(x, y);
         ctx.stroke();
-        a = b;
       }
     }
     if (mode === "orbits") {
@@ -83,7 +124,7 @@ const renderMathematicalGlobe = (ctx, sphere, project, mode, geometry, color, ph
         const [x, y, z] = project(orbitPoint(phase * (0.2 + i * 0.03) + i * 1.7, i));
         ctx.globalAlpha = z < 0 ? 0.2 : 1;
         ctx.beginPath();
-        ctx.arc(center + x * radius, center - y * radius, dpr * 2.4, 0, TAU);
+        ctx.arc(cx + x * radius, cy - y * radius, dpr * 2.4, 0, TAU);
         ctx.fill();
       }
     }
@@ -128,11 +169,24 @@ const horizonAngle = (a, b) => {
   return Math.atan2(-(a[1] + (b[1] - a[1]) * t), a[0] + (b[0] - a[0]) * t);
 };
 
-const renderLand = (ctx, { center, radius }, project, rings, landColor, oceanColor) => {
+const renderLand = (ctx, { cx, cy, radius, size, width, height }, project, rings, landColor, oceanColor) => {
   ctx.save();
-  ctx.translate(center, center);
+  ctx.translate(cx, cy);
   ctx.scale(radius, radius);
   ctx.beginPath();
+  const left = (-cx - 1) / radius;
+  const right = (width - cx + 1) / radius;
+  const bottom = (cy - height - 1) / radius;
+  const top = (cy + 1) / radius;
+  const cropped = width < size || height < size;
+  const outsideEdge = ([x, y, z]) => {
+    if (z < 0) return 0;
+    if (x < left) return 1;
+    if (x > right) return 2;
+    if (y < bottom) return 3;
+    if (y > top) return 4;
+    return 0;
+  };
   // Reuse the endpoints of each segment across all coastlines.
   let a = [0, 0, 0];
   let b = [0, 0, 0];
@@ -143,8 +197,13 @@ const renderLand = (ctx, { center, radius }, project, rings, landColor, oceanCol
 
     ctx.moveTo(a[0], -a[1]);
     let exit;
+    let edge = 0;
     for (let i = 1; i <= ring.length; i += 1) {
       project(ring[(start + i) % ring.length], b);
+      // A run beyond the same edge can be replaced by a single chord.
+      // Keep both endpoints so the visible polygon and its winding stay exact.
+      const side = cropped ? outsideEdge(b) : 0;
+      if (edge && edge !== side) ctx.lineTo(a[0], -a[1]);
       if (a[2] >= 0 && b[2] < 0) {
         exit = horizonAngle(a, b);
       } else if (a[2] < 0 && b[2] >= 0) {
@@ -153,7 +212,8 @@ const renderLand = (ctx, { center, radius }, project, rings, landColor, oceanCol
         const entry = horizonAngle(a, b);
         ctx.arc(0, 0, 1, exit, entry, Math.sin(entry - exit) < 0);
       }
-      if (b[2] >= 0) ctx.lineTo(b[0], -b[1]);
+      if (b[2] >= 0 && (!side || side !== edge)) ctx.lineTo(b[0], -b[1]);
+      edge = side;
       [a, b] = [b, a];
     }
     ctx.closePath();
@@ -171,20 +231,21 @@ const renderLand = (ctx, { center, radius }, project, rings, landColor, oceanCol
   ctx.restore();
 };
 
-const renderMarkers = (ctx, { center, radius }, project, dpr, markers, homeMarkerColor) => {
-  markers.forEach((marker) => {
-    const [rotatedX, rotatedY, rotatedZ] = project(marker.vector);
-    if (rotatedZ <= 0) {
-      return;
-    }
+const renderMarkers = (ctx, { cx, cy, radius, dpr, width, height }, project, markers, homeMarkerColor) => {
+  const point = [0, 0, 0];
+  for (const marker of markers) {
+    const [rotatedX, rotatedY, rotatedZ] = project(marker.vector, point);
+    if (rotatedZ <= 0) continue;
 
-    const x = center + rotatedX * radius;
-    const y = center - rotatedY * radius;
+    const x = cx + rotatedX * radius;
+    const y = cy - rotatedY * radius;
     const weight = Number.isFinite(marker.count) ? marker.count : 1;
     const dot = marker.isHome
       ? Math.max(2.8, radius * 0.022)
       : Math.max(1.4, radius * (0.012 + Math.min(weight, 12) * 0.0016));
     const outline = Math.max(0.75, dpr * 0.55);
+    const edge = dot * (marker.isHome ? 1.8 : 1) + outline;
+    if (x < -edge || y < -edge || x > width + edge || y > height + edge) continue;
 
     if (marker.isHome) {
       ctx.beginPath();
@@ -201,12 +262,10 @@ const renderMarkers = (ctx, { center, radius }, project, dpr, markers, homeMarke
     ctx.fillStyle = marker.isHome ? homeMarkerColor : VISITOR_MARKER_COLOR;
     ctx.fill();
 
-    ctx.beginPath();
-    ctx.arc(x, y, dot, 0, TAU);
     ctx.strokeStyle = marker.isHome ? "rgba(255, 255, 255, 0.78)" : "rgba(8, 12, 22, 0.38)";
     ctx.lineWidth = outline;
     ctx.stroke();
-  });
+  }
 };
 
 export const setupInteractiveGlobe = () => {
@@ -224,7 +283,8 @@ export const setupInteractiveGlobe = () => {
 
   const home = { isHome: true, vector: geoToVector(HOME_MARKER.lat, HOME_MARKER.lon) };
   let renderableMarkers = [home];
-  const ctx = globe.getContext("2d", { alpha: true });
+  const canvas = globe.querySelector("canvas");
+  const ctx = canvas?.getContext("2d", { alpha: true });
   if (!ctx) {
     return;
   }
@@ -250,10 +310,15 @@ export const setupInteractiveGlobe = () => {
   let isZoomed = !mobileLayoutQuery.matches;
   let isVisible = false;
   let frameId = null;
-  let resizeFrameId = null;
+  const viewport = window.visualViewport;
+  let layoutDirty = false;
+  let surfaceDirty = true;
+  let paintDirty = true;
+  let scaling = false;
+  let pixelRatio = 0;
   let lastFrameTime = 0;
   let activeColorTransitions = 0;
-  let isBootstrappingColors = true;
+  let colorsDirty = true;
   let pointerStartX = 0;
   let pointerStartY = 0;
   let pointerMoved = false;
@@ -295,36 +360,51 @@ export const setupInteractiveGlobe = () => {
     lineColor = styles.borderTopColor;
     textColor = styles.outlineColor;
     accentColor = styles.color;
+    colorsDirty = false;
+    paintDirty = true;
+  };
+
+  const updateSurface = () => {
+    pixelRatio = window.devicePixelRatio || 1;
+    const rect = viewport?.scale > 1 ? globe.getBoundingClientRect() : null;
+    const next = globeSurface(rect?.width || cssSize, pixelRatio, viewport, rect);
+    surfaceDirty = false;
+    if (next.outside && sphere) {
+      sphere.outside = true;
+      return;
+    }
+    const { size, width, height, x, y } = next;
+    if (sphere && !sphere.outside && size === sphere.size && x === sphere.x && y === sphere.y &&
+        width === sphere.width && height === sphere.height && next.dpr === sphere.dpr) return;
+
+    // Leave the hit target and layout intact. Only the pixels inside it move.
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    canvas.style.cssText = rect && !next.outside
+      ? `left:${100 * x / size}%;top:${100 * y / size}%;width:${100 * width / size}%;height:${100 * height / size}%`
+      : "";
+    sphere = { ...next, cx: size / 2 - x, cy: size / 2 - y, radius: size * 0.44 };
+    paintDirty = true;
   };
 
   const draw = () => {
-    if (!cssSize) return;
-
-    // A display change can alter pixel density without resizing the layout.
-    const dpr = window.devicePixelRatio || 1;
-    const size = Math.max(1, Math.round(cssSize * dpr));
-    if (sphere?.size !== size) {
-      globe.width = size;
-      globe.height = size;
-      sphere = { size, center: size / 2, radius: size * 0.44 };
-    }
-
+    paintDirty = false;
     yaw = ((yaw + Math.PI) % TAU + TAU) % TAU - Math.PI;
-    const { center, radius } = sphere;
+    const { cx, cy, radius, dpr, width, height } = sphere;
     const project = createRotation(yaw, pitch);
-    ctx.clearRect(0, 0, size, size);
+    ctx.clearRect(0, 0, width, height);
 
     if (mode !== "earth") {
-      renderMathematicalGlobe(ctx, sphere, project, mode, mathGeometry, textColor, currentPhase, dpr);
+      renderMathematicalGlobe(ctx, sphere, project, mode, mathGeometry, textColor, currentPhase);
       return;
     }
 
     if (land) {
       renderLand(ctx, sphere, project, land, landColor, oceanColor);
-      renderMarkers(ctx, sphere, project, dpr, renderableMarkers, accentColor);
+      renderMarkers(ctx, sphere, project, renderableMarkers, accentColor);
     } else {
       ctx.beginPath();
-      ctx.arc(center, center, radius, 0, TAU);
+      ctx.arc(cx, cy, radius, 0, TAU);
       ctx.globalAlpha = 0.47;
       ctx.fillStyle = lineColor;
       ctx.fill();
@@ -332,7 +412,7 @@ export const setupInteractiveGlobe = () => {
     }
 
     ctx.beginPath();
-    ctx.arc(center, center, radius * 0.99, 0, TAU);
+    ctx.arc(cx, cy, radius * 0.99, 0, TAU);
     ctx.globalAlpha = 0.33;
     ctx.strokeStyle = textColor;
     ctx.lineWidth = Math.max(1, dpr);
@@ -341,6 +421,7 @@ export const setupInteractiveGlobe = () => {
   };
 
   const sizeGlobe = (animate = false) => {
+    if (!mobileLayoutQuery.matches) isZoomed = true;
     const frame = globeFrame.getBoundingClientRect();
     const scale = isZoomed ? getZoomScale(frame) : 1;
     const offset = mobileLayoutQuery.matches ? (scale - 1) * frame.width : 0;
@@ -348,59 +429,69 @@ export const setupInteractiveGlobe = () => {
     globeWrap.classList.toggle("is-zoomed", isZoomed);
     globe.style.setProperty("--globe-scale", String(scale));
 
+    scaling = false;
     for (const transition of globeFrame.getAnimations({ subtree: true })) {
-      // Keep the larger buffer throughout a tap-to-shrink transition.
-      if (animate && !isZoomed && transition.transitionProperty === "width") return;
+      if (animate && transition.transitionProperty === "width") scaling = true;
       if (!animate && ["width", "height", "margin-bottom"].includes(transition.transitionProperty)) {
         transition.finish();
       }
     }
 
-    cssSize = frame.width * scale;
-    draw();
+    // Keep the larger surface throughout a tap-to-shrink transition.
+    if (!scaling || isZoomed) cssSize = frame.width * scale;
+    surfaceDirty = true;
+    layoutDirty = false;
   };
 
   const stopAnimation = () => {
-    if (frameId !== null) {
-      window.cancelAnimationFrame(frameId);
-      frameId = null;
-    }
+    if (frameId !== null) window.cancelAnimationFrame(frameId);
+    frameId = null;
     lastFrameTime = 0;
   };
 
+  // All changes share one frame, including pinch, pan and drag events that
+  // arrive faster than the display can paint.
   const scheduleFrame = () => {
-    if (!isAnimating || !isVisible || document.hidden || frameId !== null) {
-      return;
-    }
-    frameId = window.requestAnimationFrame(onFrame);
+    if (frameId === null && !document.hidden) frameId = window.requestAnimationFrame(onFrame);
+  };
+
+  const requestPaint = () => {
+    paintDirty = true;
+    scheduleFrame();
   };
 
   const onFrame = (timestamp) => {
     frameId = null;
-    if (!isAnimating || !isVisible || document.hidden) {
-      lastFrameTime = 0;
-      return;
+    if (layoutDirty) sizeGlobe();
+    if (!cssSize) return;
+    if (surfaceDirty || pixelRatio !== (window.devicePixelRatio || 1) || (scaling && viewport?.scale > 1)) {
+      updateSurface();
     }
-
-    const elapsed = lastFrameTime ? timestamp - lastFrameTime : 0;
-    const steps = Math.min(elapsed / BASE_FRAME_MS, MAX_FRAME_STEPS);
-    lastFrameTime = timestamp;
-    currentPhase += steps * BASE_FRAME_MS / 1000;
-    if (pointerId === null) {
-      yaw += velocity * steps;
-      velocity *= 0.986 ** steps;
-      const minimumVelocity = mode === "earth" ? 0.00035 : 0.0008;
-      if (Math.abs(velocity) < minimumVelocity) velocity = minimumVelocity;
+    if (colorsDirty || activeColorTransitions) updateColors();
+    const visible = isVisible && !sphere.outside;
+    const moving = isAnimating && visible && (pointerId === null || mode === "orbits");
+    if (moving) {
+      paintDirty = true;
+      const steps = lastFrameTime ? Math.min((timestamp - lastFrameTime) / BASE_FRAME_MS, MAX_FRAME_STEPS) : 0;
+      currentPhase += steps * BASE_FRAME_MS / 1000;
+      if (pointerId === null) {
+        yaw += velocity * steps;
+        velocity *= 0.986 ** steps;
+        const minimumVelocity = mode === "earth" ? 0.00035 : 0.0008;
+        if (Math.abs(velocity) < minimumVelocity) velocity = minimumVelocity;
+      }
     }
-    if (isBootstrappingColors || activeColorTransitions) {
-      updateColors();
-    }
-    draw();
-    scheduleFrame();
+    if (paintDirty && !sphere.outside) draw();
+    lastFrameTime = moving ? timestamp : 0;
+    if (visible && (moving || activeColorTransitions || scaling)) scheduleFrame();
   };
 
   const onPointerDown = (event) => {
-    if (event.button !== 0 || pointerId !== null) return;
+    if (pointerId !== null) {
+      pointerMoved = true;
+      return;
+    }
+    if (event.button !== 0 || event.isPrimary === false) return;
     // Clear keyboard focus before the browser applies pointer focus without a ring.
     globe.blur();
     pointerId = event.pointerId;
@@ -433,7 +524,7 @@ export const setupInteractiveGlobe = () => {
     yaw += deltaX * 0.012 * dragScale;
     pitch = clamp(pitch + deltaY * 0.008 * dragScale, -1.3, 1.3);
     velocity = deltaX * 0.00075 * dragScale;
-    if (!isAnimating) draw();
+    requestPaint();
   };
 
   const onPointerUp = (event) => {
@@ -441,84 +532,86 @@ export const setupInteractiveGlobe = () => {
       return;
     }
     pointerId = null;
+    if (event.type !== "pointerup") velocity = 0;
     document.body.classList.remove("is-globe-dragging");
     if (globe.hasPointerCapture(event.pointerId)) globe.releasePointerCapture(event.pointerId);
     if (event.type === "pointerup" && !pointerMoved && mobileLayoutQuery.matches) {
       isZoomed = !isZoomed;
       sizeGlobe(true);
     }
+    scheduleFrame();
   };
 
   const selectMode = (nextMode) => {
     mode = nextMode;
     if (mode !== "earth") mathGeometry ??= createMathGeometry();
     globe.setAttribute("aria-label", `${mode} globe. Double-click or press M to change form; arrow keys rotate; Escape returns to Earth.`);
-    draw();
-    scheduleFrame();
+    if (cssSize) requestPaint();
   };
   globe.tabIndex = 0;
   selectMode("earth");
+
+  const refreshSurface = () => {
+    surfaceDirty = true;
+    scheduleFrame();
+  };
 
   loadLand().catch(() => null).then((rings) => {
     land = rings;
     updateColors();
     sizeGlobe();
+    updateSurface();
+    draw();
 
     if ("IntersectionObserver" in window) {
       new IntersectionObserver(([entry]) => {
-        isVisible = Boolean(entry?.isIntersecting);
-        if (isVisible) {
-          scheduleFrame();
-        } else {
-          stopAnimation();
-        }
+        isVisible = entry.isIntersecting;
+        if (isVisible) refreshSurface();
+        else lastFrameTime = 0;
       }).observe(globe);
     } else {
       isVisible = true;
-      scheduleFrame();
+      if (isAnimating) scheduleFrame();
     }
   });
 
-  const resize = () => {
-    if (resizeFrameId !== null) {
-      return;
-    }
-    resizeFrameId = window.requestAnimationFrame(() => {
-      resizeFrameId = null;
-      if (!mobileLayoutQuery.matches) {
-        isZoomed = true;
-      }
-      sizeGlobe();
-    });
-  };
-  window.addEventListener("resize", resize);
+  window.addEventListener("resize", () => {
+    layoutDirty = true;
+    scheduleFrame();
+  });
+  if (viewport) {
+    const pan = () => {
+      if (isVisible && (sphere?.outside || sphere?.dpr > pixelRatio)) refreshSurface();
+    };
+    viewport.addEventListener("resize", refreshSurface);
+    viewport.addEventListener("scroll", pan);
+    window.addEventListener("scroll", pan);
+  }
   const watchPixelRatio = () => {
     window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
       watchPixelRatio();
-      if (frameId === null) draw();
+      refreshSurface();
     }, { once: true });
   };
   watchPixelRatio();
 
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      stopAnimation();
-    } else {
-      scheduleFrame();
-    }
+    if (document.hidden) stopAnimation();
+    else refreshSurface();
   });
   reducedMotionQuery.addEventListener("change", () => {
     isAnimating = !reducedMotionQuery.matches;
-    if (isAnimating) scheduleFrame();
-    else stopAnimation();
-    draw();
-  });
-  new MutationObserver(() => {
-    updateColors();
     if (!isAnimating) {
-      draw();
+      lastFrameTime = 0;
+      if (scaling) layoutDirty = true;
     }
-  }).observe(document.documentElement, {
+    scheduleFrame();
+  });
+  const refreshColors = () => {
+    colorsDirty = true;
+    scheduleFrame();
+  };
+  new MutationObserver(refreshColors).observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["data-theme", "data-color-scheme"],
   });
@@ -529,25 +622,18 @@ export const setupInteractiveGlobe = () => {
     }
   });
   const finishTransition = (event) => {
-    if (event.propertyName === "width" && !isZoomed && event.type === "transitionend") sizeGlobe();
-    if (!colorTransitionProperties.includes(event.propertyName)) {
-      return;
+    if (event.propertyName === "width" && event.type === "transitionend") {
+      scaling = false;
+      layoutDirty = true;
+      scheduleFrame();
     }
-    activeColorTransitions = Math.max(0, activeColorTransitions - 1);
-    updateColors();
-    if (!isAnimating) {
-      draw();
+    if (colorTransitionProperties.includes(event.propertyName)) {
+      activeColorTransitions = Math.max(0, activeColorTransitions - 1);
+      refreshColors();
     }
   };
   globe.addEventListener("transitionend", finishTransition);
   globe.addEventListener("transitioncancel", finishTransition);
-  window.setTimeout(() => {
-    isBootstrappingColors = false;
-    updateColors();
-    if (!isAnimating) {
-      draw();
-    }
-  }, Number.parseFloat(getComputedStyle(globe).getPropertyValue("--theme-duration")));
   globe.addEventListener("pointerdown", onPointerDown);
   globe.addEventListener("pointermove", onPointerMove);
   globe.addEventListener("pointerup", onPointerUp);
@@ -573,7 +659,7 @@ export const setupInteractiveGlobe = () => {
     if (event.key === "ArrowUp") pitch -= 0.12;
     if (event.key === "ArrowDown") pitch += 0.12;
     pitch = clamp(pitch, -1.3, 1.3);
-    draw();
+    requestPaint();
   });
 
   return (markers) => {
@@ -581,6 +667,6 @@ export const setupInteractiveGlobe = () => {
       .filter((marker) => Number.isFinite(marker?.lat) && Number.isFinite(marker?.lon))
       .map(({ lat, lon, count }) => ({ vector: geoToVector(lat, lon), count }));
     renderableMarkers.push(home);
-    draw();
+    if (cssSize) requestPaint();
   };
 };

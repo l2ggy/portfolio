@@ -12,6 +12,7 @@ CHESSCOM_USERNAME = "lagsterino"
 
 [build]
 command = "node scripts/sync-shared-monkeytype.mjs"
+watch_dir = ["src", "public"]
 
 [triggers]
 crons = ["0 9 * * *"]

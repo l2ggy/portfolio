@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { decodeLand, fitGlobeScale, rotateGlobeVector, setupInteractiveGlobe } from "../public/js/interactive-globe.js";
+import { decodeLand, fitGlobeScale, globeSurface, rotateGlobeVector, setupInteractiveGlobe } from "../public/js/interactive-globe.js";
 
 const land = await readFile(new URL("../public/data/land.txt", import.meta.url), "utf8");
 
@@ -32,6 +32,36 @@ test("globe zoom fits both the available height and width", () => {
   assert.equal(fitGlobeScale(1.85, 210, 500, 242), 242 / 210);
 });
 
+test("pinch zoom preserves native detail and bounds the backing store throughout a pan", () => {
+  const size = 373.796875;
+  const rect = { left: 9.5, top: -21.75 };
+  for (const scale of [1.01, 1.75, 4, 8, 20]) {
+    const width = 393 / scale;
+    const height = 630 / scale;
+    const density = 3 * scale;
+    const full = Math.round(size * density);
+    let previous;
+    for (let t = 0.001; t < 1; t += 0.025) {
+      const left = (size + width) * t - width;
+      const top = size - (size + height) * t;
+      const viewport = { scale, width, height, offsetLeft: rect.left + left, offsetTop: rect.top + top };
+      const surface = globeSurface(size, 3, viewport, rect);
+      assert.equal(surface.size, full);
+      assert.equal(surface.dpr, density);
+      assert.ok(surface.width <= 393 * 3 + 256 && surface.height <= 630 * 3 + 256);
+      if (previous) {
+        assert.equal(surface.width, previous.width);
+        assert.equal(surface.height, previous.height);
+      }
+      previous = surface;
+      const { x, y } = surface;
+      assert.ok(x <= Math.max(0, left * density) && y <= Math.max(0, top * density));
+      assert.ok(x + surface.width >= Math.min(full, (left + width) * density));
+      assert.ok(y + surface.height >= Math.min(full, (top + height) * density));
+    }
+  }
+});
+
 test("mathematical globe rotation preserves the sphere", () => {
   for (const yaw of [-Math.PI, -0.4, 0, Math.PI]) {
     for (const pitch of [-1.3, 0, 1.3]) {
@@ -41,7 +71,7 @@ test("mathematical globe rotation preserves the sphere", () => {
   }
 });
 
-const mountGlobe = async (t) => {
+const mountGlobe = async (t, viewport = {}) => {
   t.mock.method(globalThis, "fetch", async (url) => {
     assert.equal(url, "/data/land.txt");
     return new Response(land);
@@ -63,16 +93,23 @@ const mountGlobe = async (t) => {
     style: { setProperty() {} },
     classList: { toggle() {} },
   };
+  const canvas = { getContext: () => context, style: {} };
   const globe = {
     closest: () => frame,
-    getContext: () => context,
+    querySelector: () => canvas,
+    getBoundingClientRect: frame.getBoundingClientRect,
+    blur() {},
+    setPointerCapture() {},
+    hasPointerCapture: () => false,
     style: frame.style,
     setAttribute: (name, value) => attributes.set(name, value),
     addEventListener: (name, listener) => events.set(name, listener),
   };
-  globalThis.document = { querySelector: () => globe, documentElement: {}, addEventListener() {} };
+  const classList = { add() {}, remove() {} };
+  globalThis.document = { querySelector: () => globe, documentElement: {}, body: { classList }, addEventListener() {} };
   globalThis.window = {
     devicePixelRatio: 3,
+    visualViewport: Object.assign(new EventTarget(), { scale: 1, width: 393, height: 630, offsetLeft: 0, offsetTop: 0 }, viewport),
     matchMedia: (query) => {
       const media = { matches: query.includes("max-width"), addEventListener(_, fn) { this.change = fn; } };
       queries.set(query, media);
@@ -98,13 +135,13 @@ const mountGlobe = async (t) => {
     frames.clear();
     pending.forEach((callback) => callback(time));
   };
-  return { globe, events, attributes, context, queries, frames, tick };
+  return { globe, canvas, events, attributes, context, queries, frames, tick };
 };
 
 test("the globe paints at native pixel density on load and every supplied frame", async (t) => {
-  const { globe, context, queries, tick, frames } = await mountGlobe(t);
-  assert.equal(globe.width, 755);
-  assert.equal(globe.height, globe.width);
+  const { canvas, context, queries, tick, frames } = await mountGlobe(t);
+  assert.equal(canvas.width, 755);
+  assert.equal(canvas.height, canvas.width);
   for (const time of [1, 5, 9]) {
     assert.ok(context.lines > 1000);
     context.lines = 0;
@@ -113,15 +150,80 @@ test("the globe paints at native pixel density on load and every supplied frame"
   assert.ok(context.lines > 1000);
   window.devicePixelRatio = 4;
   tick(13);
-  assert.equal(globe.width, 1007);
+  assert.equal(canvas.width, 1007);
   const motion = queries.get("(prefers-reduced-motion: reduce)");
   motion.matches = true;
   motion.change();
   window.devicePixelRatio = 2;
   queries.get("(resolution: 3dppx)").change();
-  assert.equal(globe.width, 504);
+  tick(17);
+  assert.equal(canvas.width, 504);
   assert.ok(queries.has("(resolution: 2dppx)"));
   assert.equal(frames.size, 0);
+});
+
+test("restoring a zoomed page paints the complete offscreen globe before the first pan", async (t) => {
+  const { canvas, context, tick, frames } = await mountGlobe(t, { scale: 4, width: 98.25, height: 157.5, offsetTop: 300 });
+  assert.equal(canvas.width, 755);
+  assert.equal(canvas.height, 755);
+  assert.ok(context.lines > 1000);
+  tick(10);
+  assert.equal(frames.size, 0);
+  window.visualViewport.offsetTop = 40;
+  window.visualViewport.dispatchEvent(new Event("scroll"));
+  tick(20);
+  assert.ok(canvas.width > 755 && canvas.width < 3021);
+  assert.equal(frames.size, 1);
+});
+
+test("a stationary globe reuses the crop within its margin and restores the full view", async (t) => {
+  const { canvas, context, queries, frames, tick } = await mountGlobe(t);
+  const motion = queries.get("(prefers-reduced-motion: reduce)");
+  motion.matches = true;
+  motion.change();
+  const viewport = window.visualViewport;
+  Object.assign(viewport, { scale: 4, width: 98.25, height: 157.5, offsetLeft: 50, offsetTop: 62 });
+  viewport.dispatchEvent(new Event("resize"));
+  viewport.dispatchEvent(new Event("scroll"));
+  assert.equal(frames.size, 1);
+  tick(12);
+  const first = canvas.style.cssText;
+  assert.ok(first);
+  assert.equal(frames.size, 0);
+  context.lines = 0;
+  viewport.offsetLeft += 0.1;
+  viewport.dispatchEvent(new Event("scroll"));
+  tick(16);
+  assert.equal(context.lines, 0);
+  viewport.offsetLeft += 80;
+  viewport.dispatchEvent(new Event("scroll"));
+  tick(20);
+  assert.notEqual(canvas.style.cssText, first);
+  viewport.scale = 1;
+  viewport.dispatchEvent(new Event("resize"));
+  tick(28);
+  assert.equal(canvas.width, 755);
+  assert.equal(canvas.style.cssText, "");
+  assert.equal(frames.size, 0);
+});
+
+test("holding still costs no frames, a drag paints once per frame, and pinch cancellation avoids a tap", async (t) => {
+  const { canvas, events, context, tick, frames } = await mountGlobe(t);
+  const pointer = { button: 0, pointerId: 1, clientX: 50, clientY: 10, preventDefault() {} };
+  events.get("pointerdown")(pointer);
+  tick(5);
+  assert.equal(frames.size, 0);
+  context.lines = 0;
+  for (let x = 51; x <= 55; x++) events.get("pointermove")({ ...pointer, clientX: x });
+  assert.equal(context.lines, 0);
+  tick(10);
+  assert.ok(context.lines > 1000);
+  assert.equal(frames.size, 0);
+  events.get("pointerdown")({ ...pointer, pointerId: 2, isPrimary: false });
+  events.get("pointercancel")({ ...pointer, type: "pointercancel" });
+  tick(15);
+  assert.equal(canvas.width, 755);
+  assert.equal(frames.size, 1);
 });
 
 test("globe forms cycle locally and keyboard reset preserves browser shortcuts", async (t) => {
