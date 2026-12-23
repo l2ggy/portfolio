@@ -211,13 +211,17 @@ const mountGlobe = async (t, viewport = {}) => {
   const queries = new Map();
   const frames = new Set();
   const context = {
-    save() {}, restore() {}, translate() {}, scale() {}, clearRect() {},
+    save() {}, restore() {}, translate() {}, scale() {},
+    clearRect() { this.sphere = this.rim = this.dot = null; },
     moveTo() {}, beginPath() {}, closePath() {}, stroke() {},
     coastFills: 0,
     fill(rule) { if (rule === "evenodd") this.coastFills++; },
     arc(x, y, radius) {
       if (radius > 1 && radius < 100) this.dot = { x, y, radius };
-      if (radius > 100) this.sphere = { x, y, radius };
+      if (radius > 100) {
+        if (this.sphere) this.rim = { x, y, radius };
+        else this.sphere = { x, y, radius };
+      }
     },
     lines: 0,
     lineTo() { this.lines += 1; },
@@ -521,10 +525,12 @@ test("hover and tap select only drawn dots and pause rotation until dismissed", 
 
 test("wheel zoom anchors the selected city and keeps dots and canvas at their original size", async (t) => {
   const { events, view, canvas, context, frames, tick, label } = await mountGlobe(t);
+  assert.deepEqual(context.rim, context.sphere);
   events.get("keydown")({ key: "Enter", preventDefault() {} });
   tick(1);
   const { x, y, radius } = context.dot;
-  const initial = context.sphere.radius;
+  const initial = context.sphere;
+  assert.deepEqual(context.rim, initial);
   const pointer = { clientX: x / 3, clientY: y / 3, pointerId: 1, pointerType: "mouse" };
   const wheel = (deltaY) => {
     const event = Object.assign(new Event("wheel", { cancelable: true }), pointer, { deltaY, deltaMode: 0 });
@@ -537,7 +543,8 @@ test("wheel zoom anchors the selected city and keeps dots and canvas at their or
   tick(2);
   assert.ok(fetch.mock.calls.some(({ arguments: [url] }) => url === "/data/earth/zoom.bin"));
   assert.equal(frames.size, 0);
-  assert.equal(context.sphere.radius, initial * 512);
+  assert.deepEqual(context.sphere, { ...initial, radius: initial.radius * 512 });
+  assert.deepEqual(context.rim, context.sphere);
   assert.equal(context.dot.radius, radius);
   assert.ok(Math.hypot(context.dot.x - x, context.dot.y - y) < 0.01);
   assert.deepEqual([canvas.width, canvas.height], [1179, 1890]);
@@ -550,11 +557,64 @@ test("wheel zoom anchors the selected city and keeps dots and canvas at their or
   wheel(10000);
   tick(3);
   assert.equal(label.hidden, true);
-  assert.equal(context.sphere.radius, initial);
+  assert.deepEqual(context.sphere, initial);
+  assert.ok(Math.hypot(context.dot.x - x, context.dot.y - y) < 0.01);
   assert.equal(frames.size, 1);
 });
 
-test("pinching zooms around both fingers, then the remaining finger pans without tapping", async (t) => {
+test("zooming near the rim is reversible and scrolling outside it preserves the orientation", async (t) => {
+  const { events, view, context, tick } = await mountGlobe(t);
+  events.get("keydown")({ key: "Enter", preventDefault() {} });
+  tick(1);
+  const start = context.sphere;
+  const point = context.dot;
+  const wheel = (x, factor, time) => {
+    view.dispatchEvent(Object.assign(new Event("wheel"), {
+      clientX: x, clientY: start.y / 3, deltaY: -Math.log(factor) / 0.003,
+    }));
+    tick(time);
+    assert.deepEqual(context.rim, context.sphere);
+  };
+  const nearEdge = (start.x - start.radius * 0.97) / 3;
+  wheel(nearEdge, 1.2, 2);
+  assert.ok(context.dot.x > point.x);
+  wheel(nearEdge, 1 / 1.2, 3);
+  assert.deepEqual(context.sphere, start);
+  assert.ok(Math.hypot(context.dot.x - point.x, context.dot.y - point.y) < 0.01);
+  wheel(0, 1.05, 4);
+  assert.ok(Math.abs(context.dot.y - start.y - 1.05 * (point.y - start.y)) < 0.01);
+});
+
+test("dragging and arrow keys rotate around a fixed center at every zoom", async (t) => {
+  const { events, context, tick, attributes } = await mountGlobe(t);
+  const key = key => events.get("keydown")({ key, preventDefault() {} });
+  key("Enter");
+  tick(1);
+  assert.doesNotMatch(attributes.get("aria-label"), /pan/);
+  const center = context.sphere;
+  const pointer = { button: 0, pointerId: 1, pointerType: "mouse", clientX: 160, clientY: 315, preventDefault() {} };
+  for (const step of ["+", "0"]) {
+    key(step);
+    tick(10);
+    const sphere = context.sphere;
+    assert.equal(sphere.x, center.x);
+    assert.equal(sphere.y, center.y);
+    const before = context.dot;
+    events.get("pointerdown")(pointer);
+    events.get("pointermove")({ ...pointer, clientX: 180, clientY: 325 });
+    tick(20);
+    events.get("pointerup")({ ...pointer, type: "pointerup" });
+    assert.deepEqual(context.sphere, sphere);
+    assert.ok(context.dot.x > before.x && context.dot.y > before.y);
+    const after = context.dot;
+    key("ArrowLeft");
+    tick(30);
+    assert.deepEqual(context.sphere, sphere);
+    assert.ok(context.dot.x < after.x);
+  }
+});
+
+test("pinching keeps the globe centered and the remaining finger rotates without tapping", async (t) => {
   const { events, view, context, label, tick } = await mountGlobe(t);
   const open = () => events.get("keydown")({ key: "Enter", preventDefault() {} });
   const fire = (type, pointerId, clientX) => events.get(type)({
@@ -569,14 +629,15 @@ test("pinching zooms around both fingers, then the remaining finger pans without
   fire("pointermove", 1, 80);
   fire("pointermove", 2, 280);
   tick(2);
-  assert.equal(context.sphere.radius, start.radius * 2);
-  assert.equal(context.sphere.x, 2 * start.x - 180 * 3);
+  const enlarged = { ...start, radius: start.radius * 2 };
+  assert.deepEqual(context.sphere, enlarged);
   fire("pointerup", 1, 80);
-  const beforePan = context.sphere.x;
+  const beforeDrag = context.dot.x;
   fire("pointermove", 2, 300);
   fire("pointerup", 2, 300);
   tick(3);
-  assert.equal(context.sphere.x, beforePan + 20 * 3);
+  assert.deepEqual(context.sphere, enlarged);
+  assert.ok(context.dot.x > beforeDrag);
   assert.equal(label.hidden, true);
   view.close();
   open();

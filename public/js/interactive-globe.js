@@ -8,6 +8,7 @@ const HOME_MARKER = { lat: 43.65, lon: -79.38, city: "Toronto", country: "CA" };
 const VISITOR_MARKER_COLOR = "#B5744A";
 const HOLD_MS = 500;
 const MAX_ZOOM = 512;
+const MAX_PITCH = Math.PI / 2;
 const RADIUS_RATIO = 0.44;
 
 let countries;
@@ -92,6 +93,13 @@ const createRotation = (yaw, pitch) => {
 };
 
 export const rotateGlobeVector = (vector, yaw, pitch) => createRotation(yaw, pitch)(vector);
+
+// Lift a screen position onto the visible hemisphere.
+const surfacePoint = (x, y, radius) => {
+  const u = x / radius;
+  const v = y / radius;
+  return [u, v, Math.sqrt(Math.max(0, 1 - u * u - v * v))];
+};
 
 const orbitPoint = (angle, index) => {
   const tilt = (index - 1.5) * 0.63;
@@ -298,8 +306,6 @@ export const setupInteractiveGlobe = () => {
   let holdTimer;
   let expansion;
   let zoom = 1;
-  let offsetX = 0;
-  let offsetY = 0;
   let pinch = null;
   let renderableMarkers = globeMarkers([]);
   const canvas = globe.querySelector("canvas");
@@ -431,8 +437,6 @@ export const setupInteractiveGlobe = () => {
     yaw = ((yaw + Math.PI) % TAU + TAU) % TAU - Math.PI;
     const scene = zoom === 1 ? sphere : {
       ...sphere,
-      cx: sphere.cx + offsetX * sphere.radius,
-      cy: sphere.cy + offsetY * sphere.radius,
       radius: sphere.radius * zoom,
       size: sphere.size * zoom,
       dotScale: sphere.radius,
@@ -460,7 +464,7 @@ export const setupInteractiveGlobe = () => {
     }
 
     ctx.beginPath();
-    ctx.arc(cx, cy, radius * 0.99, 0, TAU);
+    ctx.arc(cx, cy, radius, 0, TAU);
     ctx.globalAlpha = 0.33;
     ctx.strokeStyle = textColor;
     ctx.lineWidth = Math.max(1, dpr);
@@ -504,7 +508,7 @@ export const setupInteractiveGlobe = () => {
     lastFrameTime = 0;
   };
 
-  // All changes share one frame, including pinch, pan and drag events that
+  // All changes share one frame, including pinch and drag events that
   // arrive faster than the display can paint.
   const scheduleFrame = () => {
     if (frameId === null && !document.hidden) frameId = window.requestAnimationFrame(onFrame);
@@ -548,29 +552,34 @@ export const setupInteractiveGlobe = () => {
     requestPaint();
   };
 
-  // Offsets are in unzoomed globe radii, so resizing preserves the point in view.
-  const moveView = (target, x, y, dx = 0, dy = 0) => {
-    const nextZoom = clamp(target, 1, MAX_ZOOM);
+  const zoomAt = (target, x, y, dx = 0, dy = 0) => {
+    // Reciprocal pinch steps can finish a fraction above 1×.
+    const nextZoom = target < 1.000001 ? 1 : Math.min(target, MAX_ZOOM);
     if (nextZoom === zoom && !dx && !dy) return;
     expansion?.finish();
     clearMarker();
     hits.length = 0; // Ignore hover events until the new positions have painted.
     velocity = 0;
     const radius = cssSize * RADIUS_RATIO;
-    const ratio = nextZoom / zoom;
-    // Keep the point under the cursor or between the fingers fixed as the scale changes.
-    if (ratio !== 1) {
-      dx += (x - view.clientWidth / 2) * (1 - ratio);
-      dy += (y - view.clientHeight / 2) * (1 - ratio);
+    x -= view.clientWidth / 2;
+    y = view.clientHeight / 2 - y;
+    const [u, v, w] = surfacePoint(x, y, radius * zoom);
+    const [nextU, nextV, nextW] = surfacePoint(x + dx, y - dy, radius * nextZoom);
+
+    // Undo the tilt to find the latitude under the cursor or pinch midpoint.
+    // Rotate that same latitude back to the anchor on the new, centered sphere.
+    const cos = Math.cos(pitch);
+    const sin = Math.sin(pitch);
+    const latitudeY = v * cos + w * sin;
+    const depth = w * cos - v * sin;
+    const depthSquared = u * u + depth * depth - nextU * nextU;
+    // Keep the orientation if the anchor falls outside the globe or its latitude.
+    if (w > 0 && nextW > 0 && depthSquared > 0) {
+      const nextDepth = (depth < 0 ? -1 : 1) * Math.sqrt(depthSquared);
+      yaw += Math.atan2(nextU, nextDepth) - Math.atan2(u, depth);
+      pitch = clamp(Math.atan2(latitudeY, nextDepth) - Math.atan2(nextV, nextW), -MAX_PITCH, MAX_PITCH);
     }
-    offsetX = offsetX * ratio + dx / radius;
-    offsetY = offsetY * ratio + dy / radius;
     zoom = nextZoom;
-    const distance = Math.hypot(offsetX, offsetY);
-    if (distance > zoom - 1) {
-      offsetX *= (zoom - 1) / distance;
-      offsetY *= (zoom - 1) / distance;
-    }
     requestPaint();
   };
 
@@ -586,7 +595,7 @@ export const setupInteractiveGlobe = () => {
       pinch.y = event.clientY;
     }
     const nextDistance = Math.hypot(previousX - pinch.x, previousY - pinch.y);
-    moveView(zoom * nextDistance / distance, x, y, (previousX + pinch.x) / 2 - x, (previousY + pinch.y) / 2 - y);
+    zoomAt(zoom * nextDistance / distance, x, y, (previousX + pinch.x) / 2 - x, (previousY + pinch.y) / 2 - y);
   };
 
   const showMarker = (marker, rect, scale, touch) => {
@@ -682,7 +691,7 @@ export const setupInteractiveGlobe = () => {
     }
     if (event.button !== 0 || event.isPrimary === false) return;
     // Clear keyboard focus before the browser applies pointer focus without a ring.
-    globe.blur();
+    if (!view.open) globe.blur();
     pointerId = event.pointerId;
     previousX = event.clientX;
     previousY = event.clientY;
@@ -723,13 +732,10 @@ export const setupInteractiveGlobe = () => {
     }
     previousX = event.clientX;
     previousY = event.clientY;
-    if (zoom > 1) {
-      moveView(zoom, previousX, previousY, deltaX, deltaY);
-      return;
-    }
-    const dragScale = view.open ? 300 / cssSize : event.pointerType === "touch" ? 1.45 : 1;
+    hits.length = 0;
+    const dragScale = view.open ? 300 / (cssSize * zoom) : event.pointerType === "touch" ? 1.45 : 1;
     yaw += deltaX * 0.012 * dragScale;
-    pitch = clamp(pitch + deltaY * 0.008 * dragScale, -1.3, 1.3);
+    pitch = clamp(pitch + deltaY * 0.008 * dragScale, -MAX_PITCH, MAX_PITCH);
     // Smooth the release speed over time, independent of pointer sampling rate.
     const elapsed = Math.max(1, event.timeStamp - lastMoveTime || BASE_FRAME_MS);
     lastMoveTime = event.timeStamp;
@@ -756,6 +762,7 @@ export const setupInteractiveGlobe = () => {
         previousY = pinch.y;
       }
       pinch = null;
+      lastMoveTime = event.timeStamp;
       return;
     }
     if (event.pointerId !== pointerId) return;
@@ -776,7 +783,7 @@ export const setupInteractiveGlobe = () => {
     if (mode !== "earth") mathGeometry ??= createMathGeometry();
     globe.setAttribute("role", view.open ? "img" : "button");
     globe.setAttribute("aria-label", view.open
-      ? "Visitor locations. Arrow keys rotate or pan. Plus and minus zoom. Zero resets zoom. Escape closes."
+      ? "Visitor locations. Arrow keys rotate. Plus and minus zoom. Zero resets zoom. Escape closes."
       : `${mode} globe. Hold or press Enter to expand. Double-click or press M to change form. Arrow keys rotate. Escape returns to Earth.`);
     if (cssSize) requestPaint();
   };
@@ -882,7 +889,7 @@ export const setupInteractiveGlobe = () => {
     event.preventDefault();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? view.clientHeight : 1;
     const delta = event.deltaY * unit * (event.ctrlKey ? 0.01 : 0.003);
-    moveView(zoom * Math.exp(-delta), event.clientX, event.clientY);
+    zoomAt(zoom * Math.exp(-delta), event.clientX, event.clientY);
   }, { passive: false });
   globe.addEventListener("pointerleave", (event) => {
     if (event.pointerType !== "touch") clearMarker();
@@ -904,7 +911,7 @@ export const setupInteractiveGlobe = () => {
     if (pointerId !== null) releasePointer();
     clearMarker();
     zoom = 1;
-    offsetX = offsetY = 0;
+    velocity = 0;
     globeFrame.append(globe);
     selectMode("earth");
     sizeGlobe();
@@ -915,7 +922,7 @@ export const setupInteractiveGlobe = () => {
     if (view.open && ["+", "=", "-", "0"].includes(event.key)) {
       event.preventDefault();
       const next = event.key === "0" ? 1 : event.key === "-" ? zoom / 2 : zoom * 2;
-      moveView(next, view.clientWidth / 2, view.clientHeight / 2);
+      zoomAt(next, view.clientWidth / 2, view.clientHeight / 2);
       return;
     }
     if (!view.open && (event.key === "Enter" || event.key === " ")) {
@@ -930,19 +937,14 @@ export const setupInteractiveGlobe = () => {
     }
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
-    if (zoom > 1) {
-      const dx = event.key === "ArrowLeft" ? -40 : event.key === "ArrowRight" ? 40 : 0;
-      const dy = event.key === "ArrowUp" ? -40 : event.key === "ArrowDown" ? 40 : 0;
-      moveView(zoom, 0, 0, dx, dy);
-      return;
-    }
     clearMarker();
+    hits.length = 0;
     velocity = 0;
-    if (event.key === "ArrowLeft") yaw -= 0.15;
-    if (event.key === "ArrowRight") yaw += 0.15;
-    if (event.key === "ArrowUp") pitch -= 0.12;
-    if (event.key === "ArrowDown") pitch += 0.12;
-    pitch = clamp(pitch, -1.3, 1.3);
+    if (event.key === "ArrowLeft") yaw -= 0.15 / zoom;
+    if (event.key === "ArrowRight") yaw += 0.15 / zoom;
+    if (event.key === "ArrowUp") pitch -= 0.12 / zoom;
+    if (event.key === "ArrowDown") pitch += 0.12 / zoom;
+    pitch = clamp(pitch, -MAX_PITCH, MAX_PITCH);
     requestPaint();
   });
 
